@@ -1,0 +1,6 @@
+{
+  "name": "TeleForge",
+  "description": "Crea y gestiona bots de Telegram con comandos personalizados y respuestas automáticas.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

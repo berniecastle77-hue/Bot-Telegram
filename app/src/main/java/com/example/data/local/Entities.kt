@@ -1,0 +1,190 @@
+package com.example.data.local
+
+import androidx.room.Entity
+import androidx.room.ForeignKey
+import androidx.room.Index
+import androidx.room.PrimaryKey
+import org.json.JSONArray
+import org.json.JSONObject
+
+enum class ParseMode(val label: String, val apiValue: String?) {
+  PLAIN("Texto plano", null),
+  HTML("HTML", "HTML"),
+  MARKDOWN("Markdown", "Markdown");
+
+  companion object {
+    fun fromKey(key: String?): ParseMode =
+      entries.firstOrNull { it.name.equals(key, ignoreCase = true) } ?: PLAIN
+  }
+}
+
+enum class MatchType(val label: String, val hint: String) {
+  CONTAINS("Contiene", "Activa si el mensaje incluye alguna palabra clave"),
+  EXACT("Exacta", "Activa solo si el mensaje coincide exactamente"),
+  STARTS_WITH("Empieza con", "Activa si el mensaje inicia con el texto"),
+  REGEX("Regex", "Expresión regular avanzada para patrones flexibles");
+
+  companion object {
+    fun fromKey(key: String?): MatchType =
+      entries.firstOrNull { it.name.equals(key, ignoreCase = true) } ?: CONTAINS
+  }
+}
+
+enum class LogDirection(val label: String) {
+  INCOMING("Entrante"),
+  OUTGOING("Enviado"),
+  SYSTEM("Sistema"),
+  ERROR("Error");
+
+  companion object {
+    fun fromKey(key: String?): LogDirection =
+      entries.firstOrNull { it.name.equals(key, ignoreCase = true) } ?: SYSTEM
+  }
+}
+
+data class InlineButton(
+  val text: String,
+  val url: String = "",
+  val callbackData: String = "",
+)
+
+object InlineButtonCodec {
+  fun encode(buttons: List<InlineButton>): String {
+    val clean = buttons.filter { it.text.isNotBlank() }
+    if (clean.isEmpty()) return "[]"
+    val array = JSONArray()
+    clean.forEach { btn ->
+      val obj =
+        JSONObject().apply {
+          put("text", btn.text.trim())
+          put("url", btn.url.trim())
+          put("callbackData", btn.callbackData.trim())
+        }
+      array.put(obj)
+    }
+    return array.toString()
+  }
+
+  fun decode(raw: String?): List<InlineButton> {
+    if (raw.isNullOrBlank()) return emptyList()
+    return try {
+      val array = JSONArray(raw)
+      buildList {
+        for (i in 0 until array.length()) {
+          val obj = array.optJSONObject(i) ?: continue
+          val text = obj.optString("text").trim()
+          if (text.isNotEmpty()) {
+            add(
+              InlineButton(
+                text = text,
+                url = obj.optString("url").trim(),
+                callbackData = obj.optString("callbackData").trim(),
+              )
+            )
+          }
+        }
+      }
+    } catch (_: Exception) {
+      emptyList()
+    }
+  }
+}
+
+@Entity(tableName = "bots")
+data class BotEntity(
+  @PrimaryKey(autoGenerate = true) val id: Long = 0,
+  val name: String,
+  val username: String = "",
+  val telegramBotId: Long? = null,
+  val encryptedToken: String = "",
+  val description: String = "",
+  val fallbackReply: String = "",
+  val fallbackEnabled: Boolean = false,
+  val defaultParseMode: String = ParseMode.PLAIN.name,
+  val isRunning: Boolean = false,
+  val isVerified: Boolean = false,
+  val isDemoTemplate: Boolean = false,
+  val lastUpdateId: Long = 0L,
+  val lastSyncAt: Long? = null,
+  val totalMessagesHandled: Int = 0,
+  val createdAt: Long = System.currentTimeMillis(),
+)
+
+@Entity(
+  tableName = "bot_commands",
+  foreignKeys =
+    [
+      ForeignKey(
+        entity = BotEntity::class,
+        parentColumns = ["id"],
+        childColumns = ["botId"],
+        onDelete = ForeignKey.CASCADE,
+      )
+    ],
+  indices = [Index("botId"), Index(value = ["botId", "command"], unique = true)],
+)
+data class BotCommandEntity(
+  @PrimaryKey(autoGenerate = true) val id: Long = 0,
+  val botId: Long,
+  val command: String,
+  val description: String,
+  val responseTemplate: String,
+  val parseMode: String = ParseMode.PLAIN.name,
+  val buttonsJson: String = "[]",
+  val isEnabled: Boolean = true,
+  val usageCount: Int = 0,
+  val sortOrder: Int = 0,
+  val updatedAt: Long = System.currentTimeMillis(),
+)
+
+@Entity(
+  tableName = "auto_replies",
+  foreignKeys =
+    [
+      ForeignKey(
+        entity = BotEntity::class,
+        parentColumns = ["id"],
+        childColumns = ["botId"],
+        onDelete = ForeignKey.CASCADE,
+      )
+    ],
+  indices = [Index("botId")],
+)
+data class AutoReplyEntity(
+  @PrimaryKey(autoGenerate = true) val id: Long = 0,
+  val botId: Long,
+  val name: String,
+  val triggerPattern: String,
+  val matchType: String = MatchType.CONTAINS.name,
+  val responseTemplate: String,
+  val parseMode: String = ParseMode.PLAIN.name,
+  val buttonsJson: String = "[]",
+  val caseSensitive: Boolean = false,
+  val priority: Int = 50,
+  val isEnabled: Boolean = true,
+  val hitCount: Int = 0,
+  val updatedAt: Long = System.currentTimeMillis(),
+)
+
+@Entity(
+  tableName = "bot_logs",
+  foreignKeys =
+    [
+      ForeignKey(
+        entity = BotEntity::class,
+        parentColumns = ["id"],
+        childColumns = ["botId"],
+        onDelete = ForeignKey.CASCADE,
+      )
+    ],
+  indices = [Index("botId"), Index("timestamp")],
+)
+data class BotLogEntity(
+  @PrimaryKey(autoGenerate = true) val id: Long = 0,
+  val botId: Long,
+  val direction: String,
+  val title: String,
+  val detail: String,
+  val chatInfo: String = "",
+  val timestamp: Long = System.currentTimeMillis(),
+)

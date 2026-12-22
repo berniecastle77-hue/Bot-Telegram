@@ -1,0 +1,508 @@
+package com.example.ui
+
+import androidx.lifecycle.ViewModel
+import androidx.lifecycle.ViewModelProvider
+import androidx.lifecycle.viewModelScope
+import com.example.data.local.AutoReplyEntity
+import com.example.data.local.BotCommandEntity
+import com.example.data.local.BotEntity
+import com.example.data.local.BotLogEntity
+import com.example.data.local.InlineButton
+import com.example.data.local.ParseMode
+import com.example.data.remote.TgUser
+import com.example.data.repository.BotRepository
+import com.example.data.security.TokenCipher
+import com.example.domain.BotJsonExporter
+import com.example.domain.BotPollingManager
+import com.example.domain.BotReplyEngine
+import com.example.domain.IncomingContext
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharedFlow
+import kotlinx.coroutines.flow.SharingStarted
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asSharedFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.launch
+
+data class SimMessage(
+  val id: Long,
+  val isFromUser: Boolean,
+  val text: String,
+  val timestampLabel: String,
+  val matchedBy: String? = null,
+  val parseMode: ParseMode = ParseMode.PLAIN,
+  val buttons: List<InlineButton> = emptyList(),
+)
+
+data class MainUiState(
+  val bots: List<BotEntity> = emptyList(),
+  val selectedBotId: Long? = null,
+  val allCommands: List<BotCommandEntity> = emptyList(),
+  val allAutoReplies: List<AutoReplyEntity> = emptyList(),
+  val allLogs: List<BotLogEntity> = emptyList(),
+  val activeBotIds: Set<Long> = emptySet(),
+  val isSyncingCommands: Boolean = false,
+  val isVerifyingToken: Boolean = false,
+  val verifiedPreviewUser: TgUser? = null,
+  val verifyMessage: String? = null,
+  val verifyIsError: Boolean = false,
+) {
+  val selectedBot: BotEntity?
+    get() = bots.firstOrNull { it.id == selectedBotId } ?: bots.firstOrNull()
+
+  val selectedCommands: List<BotCommandEntity>
+    get() = selectedBot?.let { b -> allCommands.filter { it.botId == b.id } } ?: emptyList()
+
+  val selectedAutoReplies: List<AutoReplyEntity>
+    get() = selectedBot?.let { b -> allAutoReplies.filter { it.botId == b.id } } ?: emptyList()
+
+  val selectedLogs: List<BotLogEntity>
+    get() = selectedBot?.let { b -> allLogs.filter { it.botId == b.id } } ?: emptyList()
+
+  val totalActiveBots: Int
+    get() = activeBotIds.size
+
+  val totalCommands: Int
+    get() = allCommands.size
+
+  val totalAutoReplies: Int
+    get() = allAutoReplies.size
+}
+
+private data class LocalTransientState(
+  val selectedBotId: Long? = null,
+  val isSyncingCommands: Boolean = false,
+  val isVerifyingToken: Boolean = false,
+  val verifiedPreviewUser: TgUser? = null,
+  val verifyMessage: String? = null,
+  val verifyIsError: Boolean = false,
+)
+
+class BotViewModel(
+  private val repository: BotRepository,
+  private val pollingManager: BotPollingManager,
+) : ViewModel() {
+
+  private val transient = MutableStateFlow(LocalTransientState())
+  private val _darkTheme = MutableStateFlow(true)
+  val darkTheme: StateFlow<Boolean> = _darkTheme.asStateFlow()
+
+  private val _messages = MutableSharedFlow<String>(extraBufferCapacity = 8)
+  val messages: SharedFlow<String> = _messages.asSharedFlow()
+
+  private val _simMessagesByBot = MutableStateFlow<Map<Long, List<SimMessage>>>(emptyMap())
+  val simMessagesByBot: StateFlow<Map<Long, List<SimMessage>>> = _simMessagesByBot.asStateFlow()
+
+  private var nextSimId = 1L
+
+  val uiState: StateFlow<MainUiState> =
+    combine(
+        repository.botsFlow,
+        repository.allCommandsFlow,
+        repository.allAutoRepliesFlow,
+        repository.allLogsFlow,
+        pollingManager.activeBotIds,
+        transient,
+      ) { args ->
+        @Suppress("UNCHECKED_CAST")
+        val bots = args[0] as List<BotEntity>
+        @Suppress("UNCHECKED_CAST")
+        val commands = args[1] as List<BotCommandEntity>
+        @Suppress("UNCHECKED_CAST")
+        val replies = args[2] as List<AutoReplyEntity>
+        @Suppress("UNCHECKED_CAST")
+        val logs = args[3] as List<BotLogEntity>
+        @Suppress("UNCHECKED_CAST")
+        val activeIds = args[4] as Set<Long>
+        val local = args[5] as LocalTransientState
+
+        val resolvedSelected =
+          if (local.selectedBotId != null && bots.any { it.id == local.selectedBotId }) {
+            local.selectedBotId
+          } else {
+            bots.firstOrNull()?.id
+          }
+
+        MainUiState(
+          bots = bots,
+          selectedBotId = resolvedSelected,
+          allCommands = commands,
+          allAutoReplies = replies,
+          allLogs = logs,
+          activeBotIds = activeIds,
+          isSyncingCommands = local.isSyncingCommands,
+          isVerifyingToken = local.isVerifyingToken,
+          verifiedPreviewUser = local.verifiedPreviewUser,
+          verifyMessage = local.verifyMessage,
+          verifyIsError = local.verifyIsError,
+        )
+      }
+      .stateIn(
+        scope = viewModelScope,
+        started = SharingStarted.WhileSubscribed(5000),
+        initialValue = MainUiState(),
+      )
+
+  fun toggleTheme() {
+    _darkTheme.value = !_darkTheme.value
+  }
+
+  fun selectBot(botId: Long) {
+    transient.value = transient.value.copy(selectedBotId = botId)
+  }
+
+  fun clearVerifyStatus() {
+    transient.value =
+      transient.value.copy(
+        isVerifyingToken = false,
+        verifiedPreviewUser = null,
+        verifyMessage = null,
+        verifyIsError = false,
+      )
+  }
+
+  fun getMaskedToken(bot: BotEntity): String {
+    val plain = repository.decryptToken(bot)
+    return TokenCipher.mask(plain)
+  }
+
+  fun hasToken(bot: BotEntity): Boolean = bot.encryptedToken.isNotBlank()
+
+  fun verifyToken(plainToken: String) {
+    viewModelScope.launch {
+      transient.value =
+        transient.value.copy(isVerifyingToken = true, verifyMessage = null, verifyIsError = false)
+      repository.verifyTokenWithTelegram(plainToken).fold(
+        onSuccess = { user ->
+          val handle = user.username?.let { "@$it" } ?: user.firstName
+          transient.value =
+            transient.value.copy(
+              isVerifyingToken = false,
+              verifiedPreviewUser = user,
+              verifyMessage = "Conectado con $handle (ID ${user.id})",
+              verifyIsError = false,
+            )
+        },
+        onFailure = { err ->
+          transient.value =
+            transient.value.copy(
+              isVerifyingToken = false,
+              verifiedPreviewUser = null,
+              verifyMessage = err.message ?: "No se pudo verificar el token.",
+              verifyIsError = true,
+            )
+        },
+      )
+    }
+  }
+
+  fun saveBot(
+    existing: BotEntity?,
+    name: String,
+    plainToken: String,
+    description: String,
+    fallbackReply: String,
+    fallbackEnabled: Boolean,
+    defaultParseMode: ParseMode,
+    onSuccess: () -> Unit,
+  ) {
+    viewModelScope.launch {
+      val verified = transient.value.verifiedPreviewUser
+      repository
+        .saveBot(
+          existing = existing,
+          name = name,
+          plainTokenInput = plainToken,
+          description = description,
+          fallbackReply = fallbackReply,
+          fallbackEnabled = fallbackEnabled,
+          defaultParseMode = defaultParseMode,
+          verifiedUser = verified,
+        )
+        .fold(
+          onSuccess = { savedId ->
+            transient.value =
+              transient.value.copy(
+                selectedBotId = savedId,
+                verifiedPreviewUser = null,
+                verifyMessage = null,
+              )
+            _messages.tryEmit(if (existing == null) "Bot creado correctamente." else "Bot actualizado.")
+            onSuccess()
+          },
+          onFailure = { err ->
+            _messages.tryEmit(err.message ?: "No se pudo guardar el bot.")
+          },
+        )
+    }
+  }
+
+  fun loadDemoTemplate() {
+    viewModelScope.launch {
+      repository.createDemoTemplateBot().fold(
+        onSuccess = { id ->
+          transient.value = transient.value.copy(selectedBotId = id)
+          _messages.tryEmit("Plantilla de ejemplo creada. Pruébala en el simulador.")
+        },
+        onFailure = { err ->
+          _messages.tryEmit(err.message ?: "Error al crear plantilla.")
+        },
+      )
+    }
+  }
+
+  fun toggleBotRunning(bot: BotEntity) {
+    val currentlyActive = uiState.value.activeBotIds.contains(bot.id)
+    if (currentlyActive) {
+      pollingManager.stopBot(bot.id) { msg -> _messages.tryEmit(msg) }
+    } else {
+      if (!hasToken(bot)) {
+        _messages.tryEmit("Añade un token de @BotFather para iniciar el bot en Telegram.")
+        return
+      }
+      pollingManager.startBot(bot.id) { msg -> _messages.tryEmit(msg) }
+    }
+  }
+
+  fun deleteBot(bot: BotEntity) {
+    viewModelScope.launch {
+      pollingManager.stopBot(bot.id)
+      repository.deleteBot(bot)
+      _messages.tryEmit("Bot «${bot.name}» eliminado.")
+    }
+  }
+
+  fun saveCommand(
+    existing: BotCommandEntity?,
+    botId: Long,
+    command: String,
+    description: String,
+    responseTemplate: String,
+    parseMode: ParseMode,
+    buttonsJson: String,
+    isEnabled: Boolean,
+    onSuccess: () -> Unit,
+  ) {
+    viewModelScope.launch {
+      val entity =
+        BotCommandEntity(
+          id = existing?.id ?: 0,
+          botId = botId,
+          command = command,
+          description = description,
+          responseTemplate = responseTemplate,
+          parseMode = parseMode.name,
+          buttonsJson = buttonsJson,
+          isEnabled = isEnabled,
+          usageCount = existing?.usageCount ?: 0,
+          sortOrder = existing?.sortOrder ?: uiState.value.selectedCommands.size,
+        )
+      repository.saveCommand(existing, entity).fold(
+        onSuccess = {
+          _messages.tryEmit(
+            if (existing == null) "Comando añadido." else "Comando actualizado."
+          )
+          onSuccess()
+        },
+        onFailure = { err -> _messages.tryEmit(err.message ?: "No se pudo guardar el comando.") },
+      )
+    }
+  }
+
+  fun toggleCommand(command: BotCommandEntity) {
+    viewModelScope.launch { repository.toggleCommand(command.id, !command.isEnabled) }
+  }
+
+  fun deleteCommand(command: BotCommandEntity) {
+    viewModelScope.launch {
+      repository.deleteCommand(command)
+      _messages.tryEmit("Comando /${command.command} eliminado.")
+    }
+  }
+
+  fun syncCommandsToTelegram(bot: BotEntity) {
+    viewModelScope.launch {
+      transient.value = transient.value.copy(isSyncingCommands = true)
+      repository.syncCommandsToTelegram(bot).fold(
+        onSuccess = { count ->
+          _messages.tryEmit("$count comandos sincronizados en el menú de Telegram.")
+        },
+        onFailure = { err ->
+          _messages.tryEmit(err.message ?: "Error al sincronizar comandos.")
+        },
+      )
+      transient.value = transient.value.copy(isSyncingCommands = false)
+    }
+  }
+
+  fun saveAutoReply(
+    existing: AutoReplyEntity?,
+    botId: Long,
+    name: String,
+    triggerPattern: String,
+    matchType: String,
+    responseTemplate: String,
+    parseMode: ParseMode,
+    buttonsJson: String,
+    caseSensitive: Boolean,
+    priority: Int,
+    isEnabled: Boolean,
+    onSuccess: () -> Unit,
+  ) {
+    viewModelScope.launch {
+      val entity =
+        AutoReplyEntity(
+          id = existing?.id ?: 0,
+          botId = botId,
+          name = name,
+          triggerPattern = triggerPattern,
+          matchType = matchType,
+          responseTemplate = responseTemplate,
+          parseMode = parseMode.name,
+          buttonsJson = buttonsJson,
+          caseSensitive = caseSensitive,
+          priority = priority,
+          isEnabled = isEnabled,
+          hitCount = existing?.hitCount ?: 0,
+        )
+      repository.saveAutoReply(existing, entity).fold(
+        onSuccess = {
+          _messages.tryEmit(
+            if (existing == null) "Respuesta automática creada." else "Regla actualizada."
+          )
+          onSuccess()
+        },
+        onFailure = { err -> _messages.tryEmit(err.message ?: "No se pudo guardar la regla.") },
+      )
+    }
+  }
+
+  fun toggleAutoReply(rule: AutoReplyEntity) {
+    viewModelScope.launch { repository.toggleAutoReply(rule.id, !rule.isEnabled) }
+  }
+
+  fun deleteAutoReply(rule: AutoReplyEntity) {
+    viewModelScope.launch {
+      repository.deleteAutoReply(rule)
+      _messages.tryEmit("Regla «${rule.name}» eliminada.")
+    }
+  }
+
+  fun sendSimulatedMessage(rawText: String, displayUserName: String = "Alex") {
+    val bot = uiState.value.selectedBot ?: return
+    val text = rawText.trim()
+    if (text.isEmpty()) return
+
+    val timeStr = SimpleDateFormat("HH:mm", Locale("es", "ES")).format(Date())
+    val userMsg =
+      SimMessage(
+        id = nextSimId++,
+        isFromUser = true,
+        text = text,
+        timestampLabel = timeStr,
+      )
+
+    val match =
+      BotReplyEngine.evaluate(
+        bot = bot,
+        commands = uiState.value.selectedCommands,
+        autoReplies = uiState.value.selectedAutoReplies,
+        context =
+          IncomingContext(
+            text = text,
+            userName = displayUserName,
+            usernameHandle = "@${displayUserName.lowercase(Locale.ROOT)}",
+            chatId = 987654L,
+            botUsername = bot.username,
+          ),
+      )
+
+    val newEntries = buildList {
+      add(userMsg)
+      if (match != null) {
+        add(
+          SimMessage(
+            id = nextSimId++,
+            isFromUser = false,
+            text = match.text,
+            timestampLabel = timeStr,
+            matchedBy = match.sourceLabel,
+            parseMode = match.parseMode,
+            buttons = match.buttons,
+          )
+        )
+      } else {
+        add(
+          SimMessage(
+            id = nextSimId++,
+            isFromUser = false,
+            text = "Sin coincidencia. Configura un comando, una regla automática o una respuesta de respaldo.",
+            timestampLabel = timeStr,
+            matchedBy = "Sin respuesta activa",
+          )
+        )
+      }
+    }
+
+    val currentMap = _simMessagesByBot.value.toMutableMap()
+    val updatedList = currentMap[bot.id].orEmpty() + newEntries
+    currentMap[bot.id] = updatedList
+    _simMessagesByBot.value = currentMap
+  }
+
+  fun clearSimulatorChat() {
+    val bot = uiState.value.selectedBot ?: return
+    val currentMap = _simMessagesByBot.value.toMutableMap()
+    currentMap.remove(bot.id)
+    _simMessagesByBot.value = currentMap
+  }
+
+  fun clearLogs() {
+    val bot = uiState.value.selectedBot ?: return
+    viewModelScope.launch {
+      repository.clearLogs(bot.id)
+      _messages.tryEmit("Registro de actividad limpiado.")
+    }
+  }
+
+  fun buildExportJson(bot: BotEntity): String {
+    val cmds = uiState.value.allCommands.filter { it.botId == bot.id }
+    val rules = uiState.value.allAutoReplies.filter { it.botId == bot.id }
+    return BotJsonExporter.export(bot, cmds, rules)
+  }
+
+  fun importConfigJson(botId: Long, rawJson: String, onSuccess: () -> Unit) {
+    viewModelScope.launch {
+      repository.importJsonConfig(botId, rawJson).fold(
+        onSuccess = { (cmds, rules) ->
+          _messages.tryEmit("Importados $cmds comandos y $rules respuestas automáticas.")
+          onSuccess()
+        },
+        onFailure = { err ->
+          _messages.tryEmit(err.message ?: "El JSON no es válido.")
+        },
+      )
+    }
+  }
+
+  override fun onCleared() {
+    super.onCleared()
+    pollingManager.stopAll()
+  }
+
+  class Factory(
+    private val repository: BotRepository,
+    private val pollingManager: BotPollingManager,
+  ) : ViewModelProvider.Factory {
+    @Suppress("UNCHECKED_CAST")
+    override fun <T : ViewModel> create(modelClass: Class<T>): T {
+      return BotViewModel(repository, pollingManager) as T
+    }
+  }
+}
