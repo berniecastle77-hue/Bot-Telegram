@@ -71,4 +71,28 @@ class LinkDetectorTest {
       assertFalse("Expected NO link in: $sample", LinkDetector.containsAnyLink(sample))
     }
   }
+
+  @Test
+  fun respectsAllowedDomainsWhitelist() {
+    val whitelist = "youtube.com, https://miweb.org/"
+    assertFalse(LinkDetector.containsDisallowedLink("Mira https://youtube.com/watch?v=123", whitelist))
+    assertFalse(LinkDetector.containsDisallowedLink("También en m.youtube.com/shorts/abc", whitelist))
+    assertFalse(LinkDetector.containsDisallowedLink("Visita miweb.org/guia", whitelist))
+    assertTrue(LinkDetector.containsDisallowedLink("Spam en https://otro-sitio.com", whitelist))
+    assertTrue(LinkDetector.containsDisallowedLink("Mira fake-youtube.com", whitelist))
+
+    val allowedEntityMsg =
+      TgMessage(
+        text = "Tutorial oficial",
+        entities = listOf(TgMessageEntity(type = "text_link", url = "https://www.youtube.com/watch?v=xyz")),
+      )
+    assertFalse(LinkDetector.containsDisallowedLink(allowedEntityMsg, whitelist))
+
+    val blockedEntityMsg =
+      TgMessage(
+        text = "Oferta secreta",
+        entities = listOf(TgMessageEntity(type = "text_link", url = "https://t.me/+spamlink")),
+      )
+    assertTrue(LinkDetector.containsDisallowedLink(blockedEntityMsg, whitelist))
+  }
 }

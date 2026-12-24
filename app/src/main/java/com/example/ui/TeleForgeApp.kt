@@ -1,6 +1,11 @@
 package com.example.ui
 
+import android.Manifest
+import android.content.pm.PackageManager
+import android.os.Build
 import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.Crossfade
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Row
@@ -43,8 +48,10 @@ import kotlinx.coroutines.launch
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
+import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.data.local.AutoReplyEntity
 import com.example.data.local.BotCommandEntity
@@ -55,6 +62,7 @@ import com.example.ui.components.BotEditorSheet
 import com.example.ui.components.CommandEditorSheet
 import com.example.ui.components.ConfirmDeleteDialog
 import com.example.ui.components.JsonTransferDialog
+import com.example.ui.components.ModerationSettingsSheet
 import com.example.ui.screens.AutoRepliesScreen
 import com.example.ui.screens.BotsScreen
 import com.example.ui.screens.CommandsScreen
@@ -94,10 +102,42 @@ fun TeleForgeApp(
   var showRuleEditor by remember { mutableStateOf(false) }
   var editingRule by remember { mutableStateOf<AutoReplyEntity?>(null) }
 
+  val context = LocalContext.current
   var jsonBot by remember { mutableStateOf<BotEntity?>(null) }
+  var securityBot by remember { mutableStateOf<BotEntity?>(null) }
+  var pendingStartBot by remember { mutableStateOf<BotEntity?>(null) }
   var botToDelete by remember { mutableStateOf<BotEntity?>(null) }
   var commandToDelete by remember { mutableStateOf<BotCommandEntity?>(null) }
   var ruleToDelete by remember { mutableStateOf<AutoReplyEntity?>(null) }
+
+  val notificationPermissionLauncher =
+    rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+      val bot = pendingStartBot
+      pendingStartBot = null
+      if (bot != null) {
+        viewModel.toggleBotRunning(bot)
+        if (!granted) {
+          scope.launch {
+            snackbarHostState.showSnackbar("Sin permiso de notificaciones, Android puede ocultar el aviso del bot activo.")
+          }
+        }
+      }
+    }
+
+  val handleToggleRunning: (BotEntity) -> Unit = { bot ->
+    val isCurrentlyActive = uiState.activeBotIds.contains(bot.id)
+    if (!isCurrentlyActive &&
+      Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+      viewModel.hasToken(bot) &&
+      ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) !=
+        PackageManager.PERMISSION_GRANTED
+    ) {
+      pendingStartBot = bot
+      notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+    } else {
+      viewModel.toggleBotRunning(bot)
+    }
+  }
 
   BackHandler(enabled = currentTab != TeleForgeTab.BOTS) {
     currentTab = TeleForgeTab.BOTS
@@ -242,7 +282,8 @@ fun TeleForgeApp(
                   viewModel.clearVerifyStatus()
                   showBotEditor = true
                 },
-                onToggleRunning = { viewModel.toggleBotRunning(it) },
+                onToggleRunning = handleToggleRunning,
+                onOpenSecurity = { securityBot = it },
                 onOpenJson = { jsonBot = it },
                 onOpenSimulator = { bot ->
                   viewModel.selectBot(bot.id)
@@ -398,6 +439,16 @@ fun TeleForgeApp(
       },
       onNotify = { msg -> scope.launch { snackbarHostState.showSnackbar(msg) } },
       onDismiss = { jsonBot = null },
+    )
+  }
+
+  securityBot?.let { bot ->
+    ModerationSettingsSheet(
+      bot = bot,
+      onSave = { updated ->
+        viewModel.updateBotModeration(updated) { securityBot = null }
+      },
+      onDismiss = { securityBot = null },
     )
   }
 

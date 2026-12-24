@@ -102,4 +102,21 @@ interface BotDao {
 
   @Query("DELETE FROM bot_logs WHERE botId = :botId")
   suspend fun clearLogsForBot(botId: Long)
+
+  // Cached Telegram file_id updates
+  @Query("UPDATE bot_commands SET cachedFileId = :fileId, cachedForSource = :source WHERE id = :id")
+  suspend fun updateCommandCachedFileId(id: Long, fileId: String, source: String)
+
+  @Query("UPDATE auto_replies SET cachedFileId = :fileId, cachedForSource = :source WHERE id = :id")
+  suspend fun updateAutoReplyCachedFileId(id: Long, fileId: String, source: String)
+
+  // Persistent user warns
+  @Query("SELECT * FROM user_warns WHERE botId = :botId AND chatId = :chatId AND userId = :userId")
+  suspend fun getUserWarn(botId: Long, chatId: Long, userId: Long): UserWarnEntity?
+
+  @Insert(onConflict = OnConflictStrategy.REPLACE)
+  suspend fun upsertUserWarn(warn: UserWarnEntity)
+
+  @Query("DELETE FROM user_warns WHERE botId = :botId AND chatId = :chatId AND userId = :userId")
+  suspend fun deleteUserWarn(botId: Long, chatId: Long, userId: Long)
 }

@@ -7,10 +7,6 @@ import androidx.activity.enableEdgeToEdge
 import androidx.compose.runtime.getValue
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import com.example.data.local.AppDatabase
-import com.example.data.remote.TelegramClientFactory
-import com.example.data.repository.BotRepository
-import com.example.domain.BotPollingManager
 import com.example.ui.BotViewModel
 import com.example.ui.TeleForgeApp
 import com.example.ui.theme.TeleForgeTheme
@@ -22,10 +18,8 @@ class MainActivity : ComponentActivity() {
     super.onCreate(savedInstanceState)
     enableEdgeToEdge()
 
-    val database = AppDatabase.getInstance(applicationContext)
-    val apiService = TelegramClientFactory.create()
-    val repository = BotRepository(database.botDao(), apiService)
-    val pollingManager = BotPollingManager(repository)
+    val repository = AppContainer.repository(applicationContext)
+    val pollingManager = AppContainer.pollingManager(applicationContext)
     viewModel =
       ViewModelProvider(this, BotViewModel.Factory(repository, pollingManager))[
         BotViewModel::class.java

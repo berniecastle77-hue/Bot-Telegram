@@ -13,6 +13,8 @@ import com.example.data.local.MatchType
 import com.example.data.local.MediaStorage
 import com.example.data.local.MediaType
 import com.example.data.local.ParseMode
+import com.example.data.local.UserWarnEntity
+import com.example.data.local.WarnAction
 import com.example.data.remote.TelegramApiService
 import com.example.data.remote.TgBanChatMemberRequest
 import com.example.data.remote.TgBotCommand
@@ -238,6 +240,8 @@ class BotRepository(
             usageCount = current.usageCount,
             mediaType = current.mediaType,
             mediaSource = current.mediaSource,
+            cachedFileId = current.cachedFileId,
+            cachedForSource = current.cachedForSource,
             updatedAt = System.currentTimeMillis(),
           )
         )
@@ -259,6 +263,8 @@ class BotRepository(
             hitCount = current.hitCount,
             mediaType = current.mediaType,
             mediaSource = current.mediaSource,
+            cachedFileId = current.cachedFileId,
+            cachedForSource = current.cachedForSource,
             updatedAt = System.currentTimeMillis(),
           )
         )
@@ -280,6 +286,48 @@ class BotRepository(
 
   suspend fun setBotRunning(botId: Long, running: Boolean) {
     dao.setBotRunning(botId, running)
+  }
+
+  suspend fun updateBotModeration(bot: BotEntity) {
+    dao.updateBot(bot)
+    log(
+      botId = bot.id,
+      direction = LogDirection.SYSTEM,
+      title = "Seguridad actualizada",
+      detail =
+        "Anti-link: ${if (bot.antiLinkEnabled) "ON (${bot.antiLinkWarnLimit} warns → ${WarnAction.fromKey(bot.antiLinkAction).label})" else "OFF"} · " +
+          "Captcha: ${if (bot.captchaEnabled) "ON" else "OFF"} · " +
+          "Anti-flood: ${if (bot.antiFloodEnabled) "ON" else "OFF"}",
+    )
+  }
+
+  suspend fun getWarnCount(botId: Long, chatId: Long, userId: Long): Int =
+    dao.getUserWarn(botId, chatId, userId)?.count ?: 0
+
+  suspend fun incrementWarn(botId: Long, chatId: Long, userId: Long, reason: String): Int {
+    val current = dao.getUserWarn(botId, chatId, userId)?.count ?: 0
+    val next = current + 1
+    if (dao.getBotById(botId) != null) {
+      try {
+        dao.upsertUserWarn(
+          UserWarnEntity(
+            botId = botId,
+            chatId = chatId,
+            userId = userId,
+            count = next,
+            lastReason = reason.take(180),
+            updatedAt = System.currentTimeMillis(),
+          )
+        )
+      } catch (_: SQLiteConstraintException) {
+        // Bot deleted concurrently
+      }
+    }
+    return next
+  }
+
+  suspend fun resetWarn(botId: Long, chatId: Long, userId: Long) {
+    dao.deleteUserWarn(botId, chatId, userId)
   }
 
   suspend fun saveCommand(existing: BotCommandEntity?, command: BotCommandEntity): Result<Unit> =
@@ -471,7 +519,7 @@ class BotRepository(
     chatId: Long,
     match: ReplyMatch,
     replyToMessageId: Long? = null,
-  ): Result<Unit> =
+  ): Result<Long?> =
     safeTgCall(token) {
       val markup = buildInlineKeyboard(match)
       if (!match.hasMedia) {
@@ -487,7 +535,7 @@ class BotRepository(
         if (!resp.ok) {
           throw IllegalStateException(resp.description ?: "Telegram no pudo enviar el mensaje.")
         }
-        return@safeTgCall
+        return@safeTgCall resp.result?.messageId
       }
 
       // Telegram captions support up to 1024 chars; send overflow text in a follow-up message.
@@ -496,77 +544,115 @@ class BotRepository(
       val captionMode = if (fitsAsCaption) match.parseMode.apiValue else null
       val mediaMarkup = if (fitsAsCaption) markup else null
       val mediaSrc = match.mediaSource.trim()
+      val hasCached = match.cachedFileId.isNotBlank()
 
-      val resp =
-        if (MediaStorage.isLocalFile(mediaSrc)) {
-          val file = File(mediaSrc)
-          val textPlain = "text/plain".toMediaType()
-          val chatIdPart = chatId.toString().toRequestBody(textPlain)
-          val captionPart = caption?.toRequestBody(textPlain)
-          val parseModePart = captionMode?.toRequestBody(textPlain)
-          val markupPart = mediaMarkup?.let { markupJsonAdapter.toJson(it).toRequestBody("application/json".toMediaType()) }
-          val replyToPart = replyToMessageId?.toString()?.toRequestBody(textPlain)
-          val fileMediaType = MediaStorage.mimeTypeFor(file, match.mediaType).toMediaType()
-          val fileBody = file.asRequestBody(fileMediaType)
-
-          when (match.mediaType) {
-            MediaType.PHOTO ->
-              api.sendPhotoMultipart(
-                token = token,
-                chatId = chatIdPart,
-                photo = MultipartBody.Part.createFormData("photo", file.name, fileBody),
-                caption = captionPart,
-                parseMode = parseModePart,
-                replyMarkup = markupPart,
-                replyToMessageId = replyToPart,
-              )
-            MediaType.VIDEO ->
-              api.sendVideoMultipart(
-                token = token,
-                chatId = chatIdPart,
-                video = MultipartBody.Part.createFormData("video", file.name, fileBody),
-                caption = captionPart,
-                parseMode = parseModePart,
-                replyMarkup = markupPart,
-                replyToMessageId = replyToPart,
-              )
-            MediaType.ANIMATION ->
-              api.sendAnimationMultipart(
-                token = token,
-                chatId = chatIdPart,
-                animation = MultipartBody.Part.createFormData("animation", file.name, fileBody),
-                caption = captionPart,
-                parseMode = parseModePart,
-                replyMarkup = markupPart,
-                replyToMessageId = replyToPart,
-              )
-            MediaType.NONE -> throw IllegalStateException("Tipo multimedia inválido.")
+      var resp =
+        if (hasCached) {
+          try {
+            sendMediaByRef(
+              token = token,
+              chatId = chatId,
+              mediaType = match.mediaType,
+              ref = match.cachedFileId,
+              caption = caption,
+              parseMode = captionMode,
+              markup = mediaMarkup,
+              replyToMessageId = replyToMessageId,
+            )
+          } catch (ce: CancellationException) {
+            throw ce
+          } catch (_: Exception) {
+            // Clear stale file_id and fall back to source upload below
+            clearCachedFileId(match.source)
+            null
           }
         } else {
-          when (match.mediaType) {
-            MediaType.PHOTO ->
-              api.sendPhoto(
-                token,
-                TgSendPhotoRequest(chatId, mediaSrc, caption, captionMode, mediaMarkup, replyToMessageId),
-              )
-            MediaType.VIDEO ->
-              api.sendVideo(
-                token,
-                TgSendVideoRequest(chatId, mediaSrc, caption, captionMode, mediaMarkup, replyToMessageId),
-              )
-            MediaType.ANIMATION ->
-              api.sendAnimation(
-                token,
-                TgSendAnimationRequest(chatId, mediaSrc, caption, captionMode, mediaMarkup, replyToMessageId),
-              )
-            MediaType.NONE -> throw IllegalStateException("Tipo multimedia inválido.")
-          }
+          null
         }
+
+      if (resp == null || (!resp.ok && hasCached)) {
+        if (hasCached && resp != null) {
+          clearCachedFileId(match.source)
+        }
+        resp =
+          if (MediaStorage.isLocalFile(mediaSrc)) {
+            val file = File(mediaSrc)
+            val textPlain = "text/plain".toMediaType()
+            val chatIdPart = chatId.toString().toRequestBody(textPlain)
+            val captionPart = caption?.toRequestBody(textPlain)
+            val parseModePart = captionMode?.toRequestBody(textPlain)
+            val markupPart =
+              mediaMarkup?.let { markupJsonAdapter.toJson(it).toRequestBody("application/json".toMediaType()) }
+            val replyToPart = replyToMessageId?.toString()?.toRequestBody(textPlain)
+            val fileMediaType = MediaStorage.mimeTypeFor(file, match.mediaType).toMediaType()
+            val fileBody = file.asRequestBody(fileMediaType)
+
+            when (match.mediaType) {
+              MediaType.PHOTO ->
+                api.sendPhotoMultipart(
+                  token = token,
+                  chatId = chatIdPart,
+                  photo = MultipartBody.Part.createFormData("photo", file.name, fileBody),
+                  caption = captionPart,
+                  parseMode = parseModePart,
+                  replyMarkup = markupPart,
+                  replyToMessageId = replyToPart,
+                )
+              MediaType.VIDEO ->
+                api.sendVideoMultipart(
+                  token = token,
+                  chatId = chatIdPart,
+                  video = MultipartBody.Part.createFormData("video", file.name, fileBody),
+                  caption = captionPart,
+                  parseMode = parseModePart,
+                  replyMarkup = markupPart,
+                  replyToMessageId = replyToPart,
+                )
+              MediaType.ANIMATION ->
+                api.sendAnimationMultipart(
+                  token = token,
+                  chatId = chatIdPart,
+                  animation = MultipartBody.Part.createFormData("animation", file.name, fileBody),
+                  caption = captionPart,
+                  parseMode = parseModePart,
+                  replyMarkup = markupPart,
+                  replyToMessageId = replyToPart,
+                )
+              MediaType.NONE -> throw IllegalStateException("Tipo multimedia inválido.")
+            }
+          } else {
+            sendMediaByRef(
+              token = token,
+              chatId = chatId,
+              mediaType = match.mediaType,
+              ref = mediaSrc,
+              caption = caption,
+              parseMode = captionMode,
+              markup = mediaMarkup,
+              replyToMessageId = replyToMessageId,
+            )
+          }
+      }
 
       if (!resp.ok) {
         throw IllegalStateException(resp.description ?: "Telegram no pudo enviar el archivo multimedia.")
       }
 
+      // Cache Telegram's returned file_id so future replies send instantaneously without re-uploading!
+      if (MediaStorage.isLocalFile(mediaSrc)) {
+        val uploadedFileId =
+          when (match.mediaType) {
+            MediaType.PHOTO -> resp.result?.photo?.lastOrNull()?.fileId
+            MediaType.VIDEO -> resp.result?.video?.fileId
+            MediaType.ANIMATION -> resp.result?.animation?.fileId
+            MediaType.NONE -> null
+          }.orEmpty()
+        if (uploadedFileId.isNotBlank()) {
+          saveCachedFileId(match.source, uploadedFileId, mediaSrc)
+        }
+      }
+
+      var finalMessageId = resp.result?.messageId
       if (!fitsAsCaption) {
         val textResp =
           api.sendMessage(
@@ -581,8 +667,46 @@ class BotRepository(
         if (!textResp.ok) {
           throw IllegalStateException(textResp.description ?: "No se pudo enviar el texto complementario.")
         }
+        finalMessageId = textResp.result?.messageId
       }
+      finalMessageId
     }
+
+  private suspend fun sendMediaByRef(
+    token: String,
+    chatId: Long,
+    mediaType: MediaType,
+    ref: String,
+    caption: String?,
+    parseMode: String?,
+    markup: TgInlineKeyboardMarkup?,
+    replyToMessageId: Long?,
+  ) =
+    when (mediaType) {
+      MediaType.PHOTO ->
+        api.sendPhoto(token, TgSendPhotoRequest(chatId, ref, caption, parseMode, markup, replyToMessageId))
+      MediaType.VIDEO ->
+        api.sendVideo(token, TgSendVideoRequest(chatId, ref, caption, parseMode, markup, replyToMessageId))
+      MediaType.ANIMATION ->
+        api.sendAnimation(token, TgSendAnimationRequest(chatId, ref, caption, parseMode, markup, replyToMessageId))
+      MediaType.NONE -> throw IllegalStateException("Tipo multimedia inválido.")
+    }
+
+  private suspend fun saveCachedFileId(source: MatchSource, fileId: String, mediaSrc: String) {
+    when (source) {
+      is MatchSource.Command -> dao.updateCommandCachedFileId(source.entity.id, fileId, mediaSrc)
+      is MatchSource.AutoReply -> dao.updateAutoReplyCachedFileId(source.entity.id, fileId, mediaSrc)
+      MatchSource.Fallback -> Unit
+    }
+  }
+
+  private suspend fun clearCachedFileId(source: MatchSource) {
+    when (source) {
+      is MatchSource.Command -> dao.updateCommandCachedFileId(source.entity.id, "", "")
+      is MatchSource.AutoReply -> dao.updateAutoReplyCachedFileId(source.entity.id, "", "")
+      MatchSource.Fallback -> Unit
+    }
+  }
 
   /**
    * Edits an existing bot message in place. Returns Result.success(true) when edited,

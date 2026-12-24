@@ -11,6 +11,7 @@ import com.example.data.local.InlineButton
 import com.example.data.local.GroupAdminPack
 import com.example.data.local.MediaType
 import com.example.data.local.ParseMode
+import com.example.data.local.WarnAction
 import com.example.data.remote.TgUser
 import com.example.data.repository.BotRepository
 import com.example.data.security.TokenCipher
@@ -297,6 +298,14 @@ class BotViewModel(
     }
   }
 
+  fun updateBotModeration(updated: BotEntity, onSuccess: () -> Unit = {}) {
+    viewModelScope.launch {
+      repository.updateBotModeration(updated)
+      _messages.tryEmit("Configuración de seguridad guardada para «${updated.name}».")
+      onSuccess()
+    }
+  }
+
   fun saveCommand(
     existing: BotCommandEntity?,
     botId: Long,
@@ -311,6 +320,12 @@ class BotViewModel(
     onSuccess: () -> Unit,
   ) {
     viewModelScope.launch {
+      val normalizedMediaSrc = if (mediaType == MediaType.NONE) "" else mediaSource.trim()
+      val keepCache =
+        existing != null &&
+          existing.mediaType == mediaType.name &&
+          existing.mediaSource == normalizedMediaSrc &&
+          existing.cachedForSource == normalizedMediaSrc
       val entity =
         BotCommandEntity(
           id = existing?.id ?: 0,
@@ -321,7 +336,9 @@ class BotViewModel(
           parseMode = parseMode.name,
           buttonsJson = buttonsJson,
           mediaType = mediaType.name,
-          mediaSource = if (mediaType == MediaType.NONE) "" else mediaSource.trim(),
+          mediaSource = normalizedMediaSrc,
+          cachedFileId = if (keepCache) existing?.cachedFileId.orEmpty() else "",
+          cachedForSource = if (keepCache) existing?.cachedForSource.orEmpty() else "",
           isEnabled = isEnabled,
           usageCount = existing?.usageCount ?: 0,
           sortOrder = existing?.sortOrder ?: uiState.value.selectedCommands.size,
@@ -381,6 +398,12 @@ class BotViewModel(
     onSuccess: () -> Unit,
   ) {
     viewModelScope.launch {
+      val normalizedMediaSrc = if (mediaType == MediaType.NONE) "" else mediaSource.trim()
+      val keepCache =
+        existing != null &&
+          existing.mediaType == mediaType.name &&
+          existing.mediaSource == normalizedMediaSrc &&
+          existing.cachedForSource == normalizedMediaSrc
       val entity =
         AutoReplyEntity(
           id = existing?.id ?: 0,
@@ -392,7 +415,9 @@ class BotViewModel(
           parseMode = parseMode.name,
           buttonsJson = buttonsJson,
           mediaType = mediaType.name,
-          mediaSource = if (mediaType == MediaType.NONE) "" else mediaSource.trim(),
+          mediaSource = normalizedMediaSrc,
+          cachedFileId = if (keepCache) existing?.cachedFileId.orEmpty() else "",
+          cachedForSource = if (keepCache) existing?.cachedForSource.orEmpty() else "",
           caseSensitive = caseSensitive,
           priority = priority,
           isEnabled = isEnabled,
@@ -428,23 +453,33 @@ class BotViewModel(
 
     val timeStr = SimpleDateFormat("HH:mm", Locale("es", "ES")).format(Date())
 
-    // Mirror real anti-link moderation in simulator: delete offending message, warn, kick at 3/3
-    if (LinkDetector.containsAnyLink(text)) {
+    // Mirror real anti-link moderation in simulator respecting per-bot toggle, whitelist, limit and action
+    if (bot.antiLinkEnabled && LinkDetector.containsDisallowedLink(text, bot.allowedDomains)) {
+      val warnLimit = bot.antiLinkWarnLimit.coerceIn(2, 5)
+      val action = WarnAction.fromKey(bot.antiLinkAction)
+      val safeUser = displayUserName.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
+      val safeBotName = bot.name.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
       val count = (simWarnsByBot[bot.id] ?: 0) + 1
       simWarnsByBot[bot.id] = count
       val noticeText =
-        if (count >= 3) {
+        if (count >= warnLimit) {
           simWarnsByBot.remove(bot.id)
-          "🚫 <b>Enlace Bloqueado · 3/3</b>\n━━━━━━━━━━━━━━━━━━\n" +
+          val actionVerb =
+            when (action) {
+              WarnAction.KICK -> "expulsado/a"
+              WarnAction.MUTE -> "silenciado/a 1 hora"
+              WarnAction.BAN -> "baneado/a"
+            }
+          "🚫 <b>Enlace Bloqueado · $warnLimit/$warnLimit</b>\n━━━━━━━━━━━━━━━━━━\n" +
             "🗑 <i>Mensaje con enlace eliminado (simulación).</i>\n" +
-            "<blockquote>🚪 <b>$displayUserName</b> fue <b>expulsado/a</b> de <b>Comunidad ${bot.name}</b> por enviar enlaces reiteradamente.</blockquote>"
+            "<blockquote><b>$safeUser</b> fue <b>$actionVerb</b> de <b>Comunidad $safeBotName</b> por enviar enlaces reiteradamente.</blockquote>"
         } else {
           "🚫 <b>Enlace No Permitido</b>\n━━━━━━━━━━━━━━━━━━\n" +
             "🗑 <i>Mensaje con enlace eliminado (simulación).</i>\n" +
-            "<blockquote><b>Usuario:</b> $displayUserName\n" +
-            "<b>Advertencias:</b> <code>$count/3</code>\n" +
+            "<blockquote><b>Usuario:</b> $safeUser\n" +
+            "<b>Advertencias:</b> <code>$count/$warnLimit</code>\n" +
             "<b>Motivo:</b> Envío de enlace</blockquote>\n" +
-            "<i>⚠️ Al llegar a 3/3 serás expulsado/a del grupo.</i>"
+            "<i>⚠️ Al llegar a $warnLimit/$warnLimit: ${action.label}.</i>"
         }
       val warningBubble =
         SimMessage(
@@ -452,7 +487,9 @@ class BotViewModel(
           isFromUser = false,
           text = noticeText,
           timestampLabel = timeStr,
-          matchedBy = if (count >= 3) "Anti-link · Expulsión (3/3)" else "Anti-link · Warn ($count/3)",
+          matchedBy =
+            if (count >= warnLimit) "Anti-link · ${action.label} ($warnLimit/$warnLimit)"
+            else "Anti-link · Warn ($count/$warnLimit)",
           parseMode = ParseMode.HTML,
           buttons = listOf(GroupAdminPack.CLOSE_BUTTON),
         )
@@ -614,10 +651,8 @@ class BotViewModel(
     }
   }
 
-  override fun onCleared() {
-    super.onCleared()
-    pollingManager.stopAll()
-  }
+  // Polling lifecycle is owned by the process-level AppContainer + BotPollingService
+  // so bots keep listening when the Activity is rotated or minimized.
 
   class Factory(
     private val repository: BotRepository,

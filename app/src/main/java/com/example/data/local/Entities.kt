@@ -30,6 +30,17 @@ enum class MediaType(val label: String) {
   }
 }
 
+enum class WarnAction(val label: String) {
+  KICK("Expulsar"),
+  MUTE("Silenciar 1h"),
+  BAN("Banear");
+
+  companion object {
+    fun fromKey(key: String?): WarnAction =
+      entries.firstOrNull { it.name.equals(key, ignoreCase = true) } ?: KICK
+  }
+}
+
 enum class MatchType(val label: String, val hint: String) {
   CONTAINS("Contiene", "Activa si el mensaje incluye alguna palabra clave"),
   EXACT("Exacta", "Activa solo si el mensaje coincide exactamente"),
@@ -119,6 +130,15 @@ data class BotEntity(
   val lastUpdateId: Long = 0L,
   val lastSyncAt: Long? = null,
   val totalMessagesHandled: Int = 0,
+  val antiLinkEnabled: Boolean = true,
+  val antiLinkWarnLimit: Int = 3,
+  val antiLinkAction: String = WarnAction.KICK.name,
+  val allowedDomains: String = "",
+  val captchaEnabled: Boolean = false,
+  val antiFloodEnabled: Boolean = false,
+  val antiFloodLimit: Int = 5,
+  val cleanServiceMessages: Boolean = false,
+  val autoDeleteWarningSec: Int = 0,
   val createdAt: Long = System.currentTimeMillis(),
 )
 
@@ -145,6 +165,8 @@ data class BotCommandEntity(
   val buttonsJson: String = "[]",
   val mediaType: String = MediaType.NONE.name,
   val mediaSource: String = "",
+  val cachedFileId: String = "",
+  val cachedForSource: String = "",
   val isEnabled: Boolean = true,
   val usageCount: Int = 0,
   val sortOrder: Int = 0,
@@ -175,6 +197,8 @@ data class AutoReplyEntity(
   val buttonsJson: String = "[]",
   val mediaType: String = MediaType.NONE.name,
   val mediaSource: String = "",
+  val cachedFileId: String = "",
+  val cachedForSource: String = "",
   val caseSensitive: Boolean = false,
   val priority: Int = 50,
   val isEnabled: Boolean = true,
@@ -203,4 +227,27 @@ data class BotLogEntity(
   val detail: String,
   val chatInfo: String = "",
   val timestamp: Long = System.currentTimeMillis(),
+)
+
+@Entity(
+  tableName = "user_warns",
+  primaryKeys = ["botId", "chatId", "userId"],
+  foreignKeys =
+    [
+      ForeignKey(
+        entity = BotEntity::class,
+        parentColumns = ["id"],
+        childColumns = ["botId"],
+        onDelete = ForeignKey.CASCADE,
+      )
+    ],
+  indices = [Index("botId")],
+)
+data class UserWarnEntity(
+  val botId: Long,
+  val chatId: Long,
+  val userId: Long,
+  val count: Int = 0,
+  val lastReason: String = "",
+  val updatedAt: Long = System.currentTimeMillis(),
 )

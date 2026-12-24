@@ -47,28 +47,94 @@ object LinkDetector {
       RegexOption.IGNORE_CASE,
     )
 
-  fun containsAnyLink(message: TgMessage): Boolean {
-    if (hasLinkEntity(message.entities) || hasLinkEntity(message.captionEntities)) {
-      return true
-    }
-    val text = message.text.orEmpty()
-    val caption = message.caption.orEmpty()
-    return containsAnyLink(text) || containsAnyLink(caption)
+  fun parseAllowedDomains(rawCsv: String): Set<String> {
+    if (rawCsv.isBlank()) return emptySet()
+    return rawCsv
+      .split(',', ';', '\n', ' ')
+      .mapNotNull { entry ->
+        extractHost(entry)?.removePrefix("www.")?.lowercase()
+      }
+      .filter { it.contains('.') }
+      .toSet()
   }
 
-  fun containsAnyLink(rawText: String): Boolean {
+  fun containsAnyLink(message: TgMessage): Boolean =
+    containsDisallowedLink(message, "")
+
+  fun containsAnyLink(rawText: String): Boolean =
+    containsDisallowedLink(rawText, "")
+
+  fun containsDisallowedLink(message: TgMessage, allowedDomainsCsv: String): Boolean {
+    val allowed = parseAllowedDomains(allowedDomainsCsv)
+    if (hasDisallowedLinkEntity(message.text.orEmpty(), message.entities, allowed)) return true
+    if (hasDisallowedLinkEntity(message.caption.orEmpty(), message.captionEntities, allowed)) return true
+    return containsDisallowedLink(message.text.orEmpty(), allowed) ||
+      containsDisallowedLink(message.caption.orEmpty(), allowed)
+  }
+
+  fun containsDisallowedLink(rawText: String, allowedDomainsCsv: String): Boolean {
+    val allowed = parseAllowedDomains(allowedDomainsCsv)
+    return containsDisallowedLink(rawText, allowed)
+  }
+
+  private fun containsDisallowedLink(rawText: String, allowed: Set<String>): Boolean {
     val text = rawText.trim()
     if (text.isEmpty()) return false
-    return schemeUrlRegex.containsMatchIn(text) ||
-      wwwRegex.containsMatchIn(text) ||
-      shortenerDomainRegex.containsMatchIn(text) ||
-      bareDomainRegex.containsMatchIn(text) ||
-      (ipv4LinkRegex.findAll(text).any { match -> isValidIpv4Host(match.value) })
+
+    val candidates = mutableListOf<String>()
+    schemeUrlRegex.findAll(text).forEach { candidates.add(it.value) }
+    wwwRegex.findAll(text).forEach { candidates.add(it.value) }
+    shortenerDomainRegex.findAll(text).forEach { candidates.add(it.value) }
+    bareDomainRegex.findAll(text).forEach { candidates.add(it.value) }
+    ipv4LinkRegex.findAll(text).filter { isValidIpv4Host(it.value) }.forEach { candidates.add(it.value) }
+
+    if (candidates.isEmpty()) return false
+    if (allowed.isEmpty()) return true
+    return candidates.any { link -> !isHostAllowed(link, allowed) }
   }
 
-  private fun hasLinkEntity(entities: List<TgMessageEntity>?): Boolean {
+  private fun hasDisallowedLinkEntity(
+    sourceText: String,
+    entities: List<TgMessageEntity>?,
+    allowed: Set<String>,
+  ): Boolean {
     if (entities.isNullOrEmpty()) return false
-    return entities.any { it.type.lowercase() in linkEntityTypes }
+    for (entity in entities) {
+      val type = entity.type.lowercase()
+      if (type !in linkEntityTypes) continue
+      if (allowed.isEmpty()) return true
+      val url =
+        if (type == "text_link") {
+          entity.url.orEmpty()
+        } else {
+          val start = entity.offset.coerceIn(0, sourceText.length)
+          val end = (entity.offset + entity.length).coerceIn(start, sourceText.length)
+          sourceText.substring(start, end)
+        }
+      if (url.isBlank() || !isHostAllowed(url, allowed)) return true
+    }
+    return false
+  }
+
+  private fun isHostAllowed(candidate: String, allowed: Set<String>): Boolean {
+    val host = extractHost(candidate)?.removePrefix("www.")?.lowercase() ?: return false
+    return allowed.any { domain -> host == domain || host.endsWith(".$domain") }
+  }
+
+  private fun extractHost(raw: String): String? {
+    val trimmed = raw.trim().trimEnd('.', ',', ';', ')', ']', '>')
+    if (trimmed.isEmpty()) return null
+    val withoutScheme =
+      if (trimmed.contains("://")) trimmed.substringAfter("://") else trimmed
+    val authority =
+      withoutScheme
+        .substringBefore('/')
+        .substringBefore('?')
+        .substringBefore('#')
+        .substringAfter('@')
+        .substringBefore(':')
+        .trim()
+    return authority.takeIf { it.isNotEmpty() }
   }
 
   private fun isValidIpv4Host(candidate: String): Boolean {

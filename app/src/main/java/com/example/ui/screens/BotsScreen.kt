@@ -8,6 +8,8 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -28,6 +30,7 @@ import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.LightMode
 import androidx.compose.material.icons.rounded.PlayArrow
+import androidx.compose.material.icons.rounded.Shield
 import androidx.compose.material.icons.rounded.SmartToy
 import androidx.compose.material.icons.rounded.Terminal
 import androidx.compose.material3.Card
@@ -71,6 +74,7 @@ fun BotsScreen(
   onSelectBot: (Long) -> Unit,
   onEditBot: (BotEntity) -> Unit,
   onToggleRunning: (BotEntity) -> Unit,
+  onOpenSecurity: (BotEntity) -> Unit,
   onOpenJson: (BotEntity) -> Unit,
   onOpenSimulator: (BotEntity) -> Unit,
   onDeleteBot: (BotEntity) -> Unit,
@@ -225,6 +229,7 @@ fun BotsScreen(
           ruleCount = ruleCount,
           onSelect = { onSelectBot(bot.id) },
           onToggleRunning = { onToggleRunning(bot) },
+          onOpenSecurity = { onOpenSecurity(bot) },
           onEdit = { onEditBot(bot) },
           onOpenJson = { onOpenJson(bot) },
           onOpenSimulator = { onOpenSimulator(bot) },
@@ -260,7 +265,7 @@ fun BotsScreen(
                   color = MaterialTheme.colorScheme.onSurface,
                 )
                 Text(
-                  text = "Crea un bot local con 37 comandos en formato visual y 8 filtros anti-spam.",
+                  text = "Crea un bot local con 50 comandos en formato visual y 12 filtros anti-spam.",
                   style = MaterialTheme.typography.bodySmall,
                   color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
@@ -273,6 +278,7 @@ fun BotsScreen(
   }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun BotCard(
   bot: BotEntity,
@@ -282,6 +288,7 @@ private fun BotCard(
   ruleCount: Int,
   onSelect: () -> Unit,
   onToggleRunning: () -> Unit,
+  onOpenSecurity: () -> Unit,
   onEdit: () -> Unit,
   onOpenJson: () -> Unit,
   onOpenSimulator: () -> Unit,
@@ -368,10 +375,10 @@ private fun BotCard(
         )
       }
 
-      Row(
+      FlowRow(
         modifier = Modifier.fillMaxWidth(),
         horizontalArrangement = Arrangement.spacedBy(8.dp),
-        verticalAlignment = Alignment.CenterVertically,
+        verticalArrangement = Arrangement.spacedBy(6.dp),
       ) {
         val (pillLabel, pillBg, pillFg) =
           when {
@@ -412,6 +419,27 @@ private fun BotCard(
           containerColor = MaterialTheme.colorScheme.surfaceContainerHighest,
           contentColor = MaterialTheme.colorScheme.onSurface,
         )
+        if (bot.antiLinkEnabled) {
+          MonoBadge(
+            text = "Anti-link",
+            containerColor = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.6f),
+            contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
+          )
+        }
+        if (bot.captchaEnabled) {
+          MonoBadge(
+            text = "Captcha",
+            containerColor = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.6f),
+            contentColor = MaterialTheme.colorScheme.onSecondaryContainer,
+          )
+        }
+        if (bot.antiFloodEnabled) {
+          MonoBadge(
+            text = "Anti-flood",
+            containerColor = MaterialTheme.colorScheme.tertiaryContainer.copy(alpha = 0.6f),
+            contentColor = MaterialTheme.colorScheme.onTertiaryContainer,
+          )
+        }
       }
 
       Row(
@@ -424,6 +452,20 @@ private fun BotCard(
             Icon(Icons.Rounded.PlayArrow, contentDescription = null, modifier = Modifier.size(18.dp))
             Spacer(modifier = Modifier.width(4.dp))
             Text("Probar", fontWeight = FontWeight.SemiBold)
+          }
+          IconButton(
+            onClick = onOpenSecurity,
+            modifier = Modifier.testTag("bot_security_${bot.id}"),
+          ) {
+            Icon(
+              imageVector = Icons.Rounded.Shield,
+              contentDescription = "Seguridad y anti-spam",
+              tint =
+                if (bot.antiLinkEnabled || bot.captchaEnabled || bot.antiFloodEnabled)
+                  MaterialTheme.colorScheme.primary
+                else MaterialTheme.colorScheme.onSurfaceVariant,
+              modifier = Modifier.size(20.dp),
+            )
           }
           IconButton(onClick = onOpenJson) {
             Icon(

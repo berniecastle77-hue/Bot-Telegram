@@ -39,6 +39,7 @@ data class ReplyMatch(
   val sourceLabel: String,
   val mediaType: MediaType = MediaType.NONE,
   val mediaSource: String = "",
+  val cachedFileId: String = "",
 ) {
   val hasMedia: Boolean
     get() = mediaType != MediaType.NONE && mediaSource.isNotBlank()
@@ -176,6 +177,10 @@ object BotReplyEngine {
             sourceLabel = "Comando /${matched.command}",
             mediaType = MediaType.fromKey(matched.mediaType),
             mediaSource = matched.mediaSource.trim(),
+            cachedFileId =
+              if (matched.cachedFileId.isNotBlank() && matched.cachedForSource == matched.mediaSource.trim())
+                matched.cachedFileId
+              else "",
           )
         }
       }
@@ -194,6 +199,10 @@ object BotReplyEngine {
           sourceLabel = "Regla: ${rule.name}",
           mediaType = MediaType.fromKey(rule.mediaType),
           mediaSource = rule.mediaSource.trim(),
+          cachedFileId =
+            if (rule.cachedFileId.isNotBlank() && rule.cachedForSource == rule.mediaSource.trim())
+              rule.cachedFileId
+            else "",
         )
       }
     }
