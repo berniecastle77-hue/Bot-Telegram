@@ -1,0 +1,32 @@
+name: Compilar APK
+on:
+  push:
+  workflow_dispatch:
+
+jobs:
+  apk:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Descomprimir el zip (si hace falta)
+        run: |
+          if [ ! -f settings.gradle.kts ]; then
+            unzip -o "$(ls -t *.zip | head -1)"
+          fi
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+      - uses: gradle/actions/setup-gradle@v4
+      - name: Crear clave de prueba
+        run: |
+          [ -f debug.keystore ] || keytool -genkeypair -keystore debug.keystore \
+            -storepass android -keypass android -alias androiddebugkey \
+            -keyalg RSA -keysize 2048 -validity 10000 -dname "CN=Android Debug"
+      - name: Compilar
+        run: bash gradlew assembleDebug --stacktrace
+      - uses: actions/upload-artifact@v4
+        with:
+          name: TeleForge-apk
+          path: app/build/outputs/apk/debug/*.apk
+          if-no-files-found: error
