@@ -133,6 +133,19 @@ class BotPollingManager(private val repository: BotRepository) {
                     }
                   }
 
+                  // Auto-delete any link sent by non-admin members (text or media captions) + warn / kick at 3/3
+                  if (message != null && (!message.text.isNullOrBlank() || !message.caption.isNullOrBlank() || !message.entities.isNullOrEmpty() || !message.captionEntities.isNullOrEmpty())) {
+                    val user = message.from
+                    val displayName =
+                      listOfNotNull(user?.firstName, user?.lastName)
+                        .joinToString(" ")
+                        .ifBlank { message.chat.title ?: "Usuario" }
+                    val chatLabel = "Chat ${message.chat.id} · $displayName"
+                    if (groupAdminExecutor.tryHandleAntiLink(latestBot, token, message, chatLabel)) {
+                      continue
+                    }
+                  }
+
                   if (message != null && !message.text.isNullOrBlank()) {
                     val user = message.from
                     val displayName =

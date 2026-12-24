@@ -116,11 +116,22 @@ data class TgChat(
 )
 
 @JsonClass(generateAdapter = true)
+data class TgMessageEntity(
+  @Json(name = "type") val type: String = "",
+  @Json(name = "offset") val offset: Int = 0,
+  @Json(name = "length") val length: Int = 0,
+  @Json(name = "url") val url: String? = null,
+)
+
+@JsonClass(generateAdapter = true)
 data class TgMessage(
   @Json(name = "message_id") val messageId: Long = 0L,
   @Json(name = "from") val from: TgUser? = null,
   @Json(name = "chat") val chat: TgChat = TgChat(),
   @Json(name = "text") val text: String? = null,
+  @Json(name = "caption") val caption: String? = null,
+  @Json(name = "entities") val entities: List<TgMessageEntity>? = null,
+  @Json(name = "caption_entities") val captionEntities: List<TgMessageEntity>? = null,
   @Json(name = "date") val date: Long = 0L,
   @Json(name = "reply_to_message") val replyToMessage: TgMessage? = null,
   @Json(name = "new_chat_members") val newChatMembers: List<TgUser>? = null,

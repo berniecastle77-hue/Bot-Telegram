@@ -81,7 +81,7 @@ object GroupAdminPack {
           "<b>3.</b> No compartas enlaces sospechosos o de invitación.\n" +
           "<b>4.</b> Mantén los temas relevantes al grupo.\n" +
           "<b>5.</b> Usa <code>/report</code> si detectas un abuso.</blockquote>\n" +
-          "<i>⚠️ Acumular 3 advertencias aplica silencio automático.</i>",
+          "<i>⚠️ Acumular 3 advertencias provoca expulsión automática del grupo.</i>",
       parseMode = ParseMode.HTML.name,
       buttonsJson =
         InlineButtonCodec.encode(
@@ -225,11 +225,11 @@ object GroupAdminPack {
     BotCommandEntity(
       botId = botId,
       command = "warn",
-      description = "Añade advertencia (3 = silencio)",
+      description = "Añade advertencia (3 = expulsión)",
       responseTemplate =
         "⚠️ <b>Advertencia Registrada</b>\n$DIV\n" +
           "<blockquote><b>Usuario:</b> {target}\n<b>Motivo:</b> {motivo}\n<b>Moderador:</b> {nombre}</blockquote>\n" +
-          "<i>Al llegar a <code>3/3</code> se aplicará silencio automático de 1 hora.</i>",
+          "<i>Al llegar a <code>3/3</code> el usuario será expulsado automáticamente del grupo.</i>",
       parseMode = ParseMode.HTML.name,
       buttonsJson =
         InlineButtonCodec.encode(
@@ -362,11 +362,11 @@ object GroupAdminPack {
       description = "Estado de los filtros anti-spam",
       responseTemplate =
         "🔒 <b>Protección Anti-Spam · {grupo}</b>\n$DIV\n" +
-          "<blockquote>✅ Enlaces de invitación (<code>t.me/+</code>)\n" +
+          "<blockquote>✅ Cualquier enlace se borra + warn (3/3 expulsión)\n" +
           "✅ Promociones cripto y estafas\n" +
           "✅ Detección de menciones <code>@admin</code>\n" +
           "✅ Aviso automático de normas</blockquote>\n" +
-          "<i>Personaliza cada filtro en la pestaña <b>Reglas</b> de TeleForge.</i>",
+          "<i>Los administradores del grupo están exentos del filtro anti-enlaces.</i>",
       parseMode = ParseMode.HTML.name,
       buttonsJson =
         InlineButtonCodec.encode(
@@ -380,11 +380,11 @@ object GroupAdminPack {
     BotCommandEntity(
       botId = botId,
       command = "antilink",
-      description = "Política sobre enlaces externos",
+      description = "Política automática anti-enlaces",
       responseTemplate =
-        "🔗 <b>Política Anti-Enlaces</b>\n$DIV\n" +
-          "<blockquote>Los enlaces de invitación a otros grupos y acortadores sospechosos están prohibidos en <b>{grupo}</b>.</blockquote>\n" +
-          "<i>Los enlaces oficiales o educativos siguen permitidos.</i>",
+        "🔗 <b>Política Anti-Enlaces · {grupo}</b>\n$DIV\n" +
+          "<blockquote>Todo mensaje o pie de foto con enlaces (<code>http</code>, <code>www</code>, <code>t.me</code>, dominios o enlaces ocultos) se <b>elimina automáticamente</b> y suma <b>1 advertencia</b>.</blockquote>\n" +
+          "<i>⚠️ Al alcanzar <code>3/3</code> advertencias el usuario es expulsado del grupo.</i>",
       parseMode = ParseMode.HTML.name,
       sortOrder = 26,
     ),

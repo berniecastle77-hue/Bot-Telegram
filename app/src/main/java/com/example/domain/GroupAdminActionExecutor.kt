@@ -1,6 +1,7 @@
 package com.example.domain
 
 import com.example.data.local.BotEntity
+import com.example.data.local.GroupAdminPack
 import com.example.data.local.LogDirection
 import com.example.data.local.ParseMode
 import com.example.data.remote.TgMessage
@@ -18,6 +19,77 @@ class GroupAdminActionExecutor(private val repository: BotRepository) {
 
   private val moderationCommands =
     setOf("ban", "unban", "kick", "mute", "unmute", "warn", "warns", "resetwarns", "pin", "unpin", "del", "miembros", "admins")
+
+  /**
+   * Automatically detects any link in group/supergroup messages (text or media captions),
+   * skips group admins/bots, deletes the offending message, adds a warn, and kicks at 3/3.
+   */
+  suspend fun tryHandleAntiLink(
+    bot: BotEntity,
+    token: String,
+    message: TgMessage,
+    chatLabel: String,
+  ): Boolean {
+    val isGroup = message.chat.type == "group" || message.chat.type == "supergroup"
+    if (!isGroup) return false
+
+    val sender = message.from ?: return false
+    if (sender.isBot) return false
+
+    if (!LinkDetector.containsAnyLink(message)) return false
+
+    val chatId = message.chat.id
+    // Admins and group creators are exempt from anti-link deletion/warns.
+    if (repository.isChatAdmin(token, chatId, sender.id)) return false
+
+    val groupTitle = escapeHtml(message.chat.title ?: "este grupo")
+    val userLabel =
+      escapeHtml(
+        sender.username?.let { "@$it" }
+          ?: sender.firstName.ifBlank { "Usuario" }
+      )
+
+    val deleteRes = repository.deleteMessage(token, chatId, message.messageId)
+    val deleteNote =
+      if (deleteRes.isSuccess) "🗑 <i>Mensaje con enlace eliminado automáticamente.</i>"
+      else "⚠️ <i>No pude borrar el mensaje (verifica que el bot tenga permiso de eliminar mensajes).</i>"
+
+    val key = "${bot.id}:$chatId:${sender.id}"
+    val count = (warnsMap[key] ?: 0) + 1
+    warnsMap[key] = count
+
+    val noticeText =
+      if (count >= warnThreshold) {
+        val kickRes = repository.banChatMember(token, chatId, sender.id)
+        if (kickRes.isSuccess) {
+          repository.unbanChatMember(token, chatId, sender.id)
+        }
+        warnsMap.remove(key)
+        val kickLine =
+          if (kickRes.isSuccess) "🚪 <b>$userLabel</b> fue <b>expulsado/a</b> de <b>$groupTitle</b> por enviar enlaces reiteradamente."
+          else "⚠️ Alcanzó $warnThreshold/$warnThreshold advertencias, pero no pude expulsarlo/a: ${escapeHtml(kickRes.exceptionOrNull()?.message ?: "sin permisos")}."
+        "🚫 <b>Enlace Bloqueado · $warnThreshold/$warnThreshold</b>\n━━━━━━━━━━━━━━━━━━\n" +
+          "$deleteNote\n<blockquote>$kickLine</blockquote>"
+      } else {
+        "🚫 <b>Enlace No Permitido</b>\n━━━━━━━━━━━━━━━━━━\n" +
+          "$deleteNote\n" +
+          "<blockquote><b>Usuario:</b> $userLabel\n" +
+          "<b>Advertencias:</b> <code>$count/$warnThreshold</code>\n" +
+          "<b>Motivo:</b> Envío de enlace</blockquote>\n" +
+          "<i>⚠️ Al llegar a $warnThreshold/$warnThreshold serás expulsado/a del grupo.</i>"
+      }
+
+    sendText(
+      botId = bot.id,
+      token = token,
+      chatId = chatId,
+      text = noticeText,
+      chatLabel = chatLabel,
+      logTitle = if (count >= warnThreshold) "Anti-link: Expulsión ($warnThreshold/$warnThreshold)" else "Anti-link: Warn ($count/$warnThreshold)",
+      includeCloseButton = true,
+    )
+    return true
+  }
 
   suspend fun tryExecute(
     bot: BotEntity,
@@ -200,14 +272,19 @@ class GroupAdminActionExecutor(private val repository: BotRepository) {
         val reason = args.ifBlank { "Incumplimiento de normas" }
         val reply =
           if (count >= warnThreshold) {
-            val muteUntil = (System.currentTimeMillis() / 1000L) + 3600L
-            repository.setChatMemberMuted(token, chatId, userId, muted = true, untilEpochSeconds = muteUntil)
+            val kickRes = repository.banChatMember(token, chatId, userId)
+            if (kickRes.isSuccess) {
+              repository.unbanChatMember(token, chatId, userId)
+            }
             warnsMap.remove(key)
-            "⚠️ <b>$targetName</b> alcanzó <b>$warnThreshold/$warnThreshold</b> advertencias.\nMotivo: $reason\n🔇 Silenciado automáticamente por 1 hora."
+            val kickStatus =
+              if (kickRes.isSuccess) "🚪 Expulsado/a automáticamente del grupo."
+              else "⚠️ No pude expulsar: ${escapeHtml(kickRes.exceptionOrNull()?.message ?: "revisa permisos")}."
+            "⚠️ <b>${escapeHtml(targetName)}</b> alcanzó <b>$warnThreshold/$warnThreshold</b> advertencias.\nMotivo: ${escapeHtml(reason)}\n$kickStatus"
           } else {
-            "⚠️ <b>Advertencia $count/$warnThreshold</b> para <b>$targetName</b>.\nMotivo: $reason"
+            "⚠️ <b>Advertencia $count/$warnThreshold</b> para <b>${escapeHtml(targetName)}</b>.\nMotivo: ${escapeHtml(reason)}\n<i>Al llegar a $warnThreshold/$warnThreshold será expulsado/a.</i>"
           }
-        sendText(bot.id, token, chatId, reply, chatLabel, "Acción /warn", message.messageId)
+        sendText(bot.id, token, chatId, reply, chatLabel, "Acción /warn", message.messageId, includeCloseButton = true)
         return true
       }
       "warns" -> {
@@ -280,12 +357,13 @@ class GroupAdminActionExecutor(private val repository: BotRepository) {
     chatLabel: String,
     logTitle: String,
     replyToId: Long? = null,
+    includeCloseButton: Boolean = false,
   ) {
     val match =
       ReplyMatch(
         text = text,
         parseMode = ParseMode.HTML,
-        buttons = emptyList(),
+        buttons = if (includeCloseButton) listOf(GroupAdminPack.CLOSE_BUTTON) else emptyList(),
         source = MatchSource.Fallback,
         sourceLabel = logTitle,
       )
@@ -296,4 +374,7 @@ class GroupAdminActionExecutor(private val repository: BotRepository) {
       },
     )
   }
+
+  private fun escapeHtml(raw: String): String =
+    raw.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
 }

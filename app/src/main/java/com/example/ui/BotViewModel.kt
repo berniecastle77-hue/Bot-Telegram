@@ -8,6 +8,7 @@ import com.example.data.local.BotCommandEntity
 import com.example.data.local.BotEntity
 import com.example.data.local.BotLogEntity
 import com.example.data.local.InlineButton
+import com.example.data.local.GroupAdminPack
 import com.example.data.local.MediaType
 import com.example.data.local.ParseMode
 import com.example.data.remote.TgUser
@@ -17,6 +18,7 @@ import com.example.domain.BotJsonExporter
 import com.example.domain.BotPollingManager
 import com.example.domain.BotReplyEngine
 import com.example.domain.IncomingContext
+import com.example.domain.LinkDetector
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -102,6 +104,7 @@ class BotViewModel(
   private val _simMessagesByBot = MutableStateFlow<Map<Long, List<SimMessage>>>(emptyMap())
   val simMessagesByBot: StateFlow<Map<Long, List<SimMessage>>> = _simMessagesByBot.asStateFlow()
 
+  private val simWarnsByBot = mutableMapOf<Long, Int>()
   private var nextSimId = 1L
 
   val uiState: StateFlow<MainUiState> =
@@ -424,6 +427,45 @@ class BotViewModel(
     if (text.isEmpty()) return
 
     val timeStr = SimpleDateFormat("HH:mm", Locale("es", "ES")).format(Date())
+
+    // Mirror real anti-link moderation in simulator: delete offending message, warn, kick at 3/3
+    if (LinkDetector.containsAnyLink(text)) {
+      val count = (simWarnsByBot[bot.id] ?: 0) + 1
+      simWarnsByBot[bot.id] = count
+      val noticeText =
+        if (count >= 3) {
+          simWarnsByBot.remove(bot.id)
+          "🚫 <b>Enlace Bloqueado · 3/3</b>\n━━━━━━━━━━━━━━━━━━\n" +
+            "🗑 <i>Mensaje con enlace eliminado (simulación).</i>\n" +
+            "<blockquote>🚪 <b>$displayUserName</b> fue <b>expulsado/a</b> de <b>Comunidad ${bot.name}</b> por enviar enlaces reiteradamente.</blockquote>"
+        } else {
+          "🚫 <b>Enlace No Permitido</b>\n━━━━━━━━━━━━━━━━━━\n" +
+            "🗑 <i>Mensaje con enlace eliminado (simulación).</i>\n" +
+            "<blockquote><b>Usuario:</b> $displayUserName\n" +
+            "<b>Advertencias:</b> <code>$count/3</code>\n" +
+            "<b>Motivo:</b> Envío de enlace</blockquote>\n" +
+            "<i>⚠️ Al llegar a 3/3 serás expulsado/a del grupo.</i>"
+        }
+      val warningBubble =
+        SimMessage(
+          id = nextSimId++,
+          isFromUser = false,
+          text = noticeText,
+          timestampLabel = timeStr,
+          matchedBy = if (count >= 3) "Anti-link · Expulsión (3/3)" else "Anti-link · Warn ($count/3)",
+          parseMode = ParseMode.HTML,
+          buttons = listOf(GroupAdminPack.CLOSE_BUTTON),
+        )
+      val currentMap = _simMessagesByBot.value.toMutableMap()
+      currentMap[bot.id] = currentMap[bot.id].orEmpty() + warningBubble
+      _simMessagesByBot.value = currentMap
+      return
+    }
+
+    if (text.startsWith("/resetwarns", ignoreCase = true)) {
+      simWarnsByBot.remove(bot.id)
+    }
+
     val userMsg =
       SimMessage(
         id = nextSimId++,
@@ -538,6 +580,7 @@ class BotViewModel(
 
   fun clearSimulatorChat() {
     val bot = uiState.value.selectedBot ?: return
+    simWarnsByBot.remove(bot.id)
     val currentMap = _simMessagesByBot.value.toMutableMap()
     currentMap.remove(bot.id)
     _simMessagesByBot.value = currentMap
