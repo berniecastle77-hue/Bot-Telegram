@@ -17,13 +17,20 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.rounded.AdminPanelSettings
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.CloudUpload
 import androidx.compose.material.icons.rounded.DeleteOutline
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.material.icons.rounded.Edit
+import androidx.compose.material.icons.rounded.GifBox
+import androidx.compose.material.icons.rounded.Image
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Terminal
 import androidx.compose.material.icons.rounded.TouchApp
+import androidx.compose.material.icons.rounded.Videocam
+import androidx.compose.material3.AssistChip
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
@@ -31,6 +38,7 @@ import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
@@ -48,12 +56,14 @@ import androidx.compose.ui.unit.dp
 import com.example.data.local.BotCommandEntity
 import com.example.data.local.BotEntity
 import com.example.data.local.InlineButtonCodec
+import com.example.data.local.MediaType
 import com.example.data.local.ParseMode
 import com.example.ui.MainUiState
 import com.example.ui.components.BotSelectorStrip
 import com.example.ui.components.EmptyArtworkState
 import com.example.ui.components.MonoBadge
 import com.example.ui.components.SectionHeaderRow
+import com.example.ui.components.TelegramPreviewText
 
 @Composable
 fun CommandsScreen(
@@ -65,6 +75,7 @@ fun CommandsScreen(
   onToggleCommand: (BotCommandEntity) -> Unit,
   onDeleteCommand: (BotCommandEntity) -> Unit,
   onSyncToTelegram: (BotEntity) -> Unit,
+  onInstallAdminPack: (BotEntity) -> Unit,
   contentPadding: PaddingValues,
 ) {
   val selectedBot = uiState.selectedBot
@@ -177,6 +188,93 @@ fun CommandsScreen(
       }
     }
 
+    // One-tap Group Admin Pack card
+    item {
+      Surface(
+        shape = RoundedCornerShape(18.dp),
+        color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.35f),
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.secondary.copy(alpha = 0.35f)),
+      ) {
+        Row(
+          modifier = Modifier.fillMaxWidth().padding(14.dp),
+          horizontalArrangement = Arrangement.spacedBy(12.dp),
+          verticalAlignment = Alignment.CenterVertically,
+        ) {
+          Icon(
+            imageVector = Icons.Rounded.AdminPanelSettings,
+            contentDescription = null,
+            tint = MaterialTheme.colorScheme.secondary,
+            modifier = Modifier.size(26.dp),
+          )
+          Column(modifier = Modifier.weight(1f)) {
+            Text(
+              text = "Pack visual pro (50 comandos)",
+              style = MaterialTheme.typography.titleMedium,
+              color = MaterialTheme.colorScheme.onSurface,
+            )
+            Text(
+              text = "Tarjetas HTML, botones y «✅ Listo» + 12 filtros anti-spam. Conserva tus imágenes/videos.",
+              style = MaterialTheme.typography.bodySmall,
+              color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+          }
+          OutlinedButton(
+            onClick = { onInstallAdminPack(selectedBot) },
+            shape = RoundedCornerShape(12.dp),
+            modifier = Modifier.height(48.dp).testTag("install_admin_pack_button"),
+          ) {
+            Text("Aplicar")
+          }
+        }
+      }
+    }
+
+    // Quick-access media shortcuts for /start, /bienvenida, /despedida
+    val quickMediaTargets =
+      listOf("start", "bienvenida", "despedida").mapNotNull { key ->
+        uiState.selectedCommands.firstOrNull { it.command.equals(key, ignoreCase = true) }
+      }
+    if (quickMediaTargets.isNotEmpty()) {
+      item {
+        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+          Text(
+            text = "Editar multimedia rápida",
+            style = MaterialTheme.typography.labelMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+          )
+          Row(
+            modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+          ) {
+            quickMediaTargets.forEach { cmd ->
+              val mType = MediaType.fromKey(cmd.mediaType)
+              val hasMedia = mType != MediaType.NONE && cmd.mediaSource.isNotBlank()
+              AssistChip(
+                onClick = { onEditCommand(cmd) },
+                leadingIcon = {
+                  Icon(
+                    imageVector =
+                      when (mType) {
+                        MediaType.VIDEO -> Icons.Rounded.Videocam
+                        MediaType.ANIMATION -> Icons.Rounded.GifBox
+                        else -> Icons.Rounded.Image
+                      },
+                    contentDescription = null,
+                    modifier = Modifier.size(16.dp),
+                    tint = if (hasMedia) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                  )
+                },
+                label = {
+                  Text(if (hasMedia) "/${cmd.command} · ${mType.label}" else "/${cmd.command} · Foto/Video")
+                },
+                modifier = Modifier.height(48.dp).testTag("quick_media_${cmd.command}"),
+              )
+            }
+          }
+        }
+      }
+    }
+
     if (uiState.selectedCommands.isNotEmpty()) {
       item {
         OutlinedTextField(
@@ -232,6 +330,8 @@ private fun CommandCard(
   onDelete: () -> Unit,
 ) {
   val mode = ParseMode.fromKey(command.parseMode)
+  val mediaType = MediaType.fromKey(command.mediaType)
+  val hasMedia = mediaType != MediaType.NONE && command.mediaSource.isNotBlank()
   val buttonCount = remember(command.buttonsJson) { InlineButtonCodec.decode(command.buttonsJson).size }
 
   Card(
@@ -275,12 +375,10 @@ private fun CommandCard(
         Switch(checked = command.isEnabled, onCheckedChange = { onToggle() })
       }
 
-      Text(
+      TelegramPreviewText(
         text = command.responseTemplate,
-        style = MaterialTheme.typography.bodyMedium,
-        color = MaterialTheme.colorScheme.onSurfaceVariant,
+        parseMode = mode,
         maxLines = 2,
-        overflow = TextOverflow.Ellipsis,
       )
 
       Row(
@@ -297,6 +395,13 @@ private fun CommandCard(
             containerColor = MaterialTheme.colorScheme.surfaceContainerHighest,
             contentColor = MaterialTheme.colorScheme.onSurfaceVariant,
           )
+          if (hasMedia) {
+            MonoBadge(
+              text = mediaType.label,
+              containerColor = MaterialTheme.colorScheme.tertiaryContainer,
+              contentColor = MaterialTheme.colorScheme.onTertiaryContainer,
+            )
+          }
           if (buttonCount > 0) {
             Surface(
               shape = RoundedCornerShape(8.dp),

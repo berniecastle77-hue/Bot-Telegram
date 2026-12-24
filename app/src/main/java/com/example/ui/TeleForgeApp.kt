@@ -268,6 +268,7 @@ fun TeleForgeApp(
                 onToggleCommand = { viewModel.toggleCommand(it) },
                 onDeleteCommand = { commandToDelete = it },
                 onSyncToTelegram = { viewModel.syncCommandsToTelegram(it) },
+                onInstallAdminPack = { viewModel.installGroupAdminPack(it) },
                 contentPadding = innerPadding,
               )
 
@@ -296,6 +297,8 @@ fun TeleForgeApp(
                 onSelectBot = { viewModel.selectBot(it) },
                 onCreateBot = openNewBot,
                 onSendSimulated = { viewModel.sendSimulatedMessage(it) },
+                onInlineButtonClick = { id, data -> viewModel.editSimMessage(id, data) },
+                onDismissMessage = { viewModel.dismissSimMessage(it) },
                 onClearSimulator = { viewModel.clearSimulatorChat() },
                 onClearLogs = { viewModel.clearLogs() },
                 contentPadding = innerPadding,
@@ -338,7 +341,7 @@ fun TeleForgeApp(
     CommandEditorSheet(
       existingCommand = editingCommand,
       defaultParseMode = ParseMode.fromKey(activeBot.defaultParseMode),
-      onSave = { cmd, desc, reply, mode, buttonsJson, enabled ->
+      onSave = { cmd, desc, reply, mode, buttonsJson, mediaType, mediaSource, enabled ->
         viewModel.saveCommand(
           existing = editingCommand,
           botId = activeBot.id,
@@ -347,6 +350,8 @@ fun TeleForgeApp(
           responseTemplate = reply,
           parseMode = mode,
           buttonsJson = buttonsJson,
+          mediaType = mediaType,
+          mediaSource = mediaSource,
           isEnabled = enabled,
           onSuccess = { showCommandEditor = false },
         )
@@ -359,7 +364,7 @@ fun TeleForgeApp(
     AutoReplyEditorSheet(
       existingRule = editingRule,
       defaultParseMode = ParseMode.fromKey(activeBot.defaultParseMode),
-      onSave = { name, pattern, type, reply, mode, buttonsJson, caseSensitive, priority, enabled ->
+      onSave = { name, pattern, type, reply, mode, buttonsJson, mediaType, mediaSource, caseSensitive, priority, enabled ->
         viewModel.saveAutoReply(
           existing = editingRule,
           botId = activeBot.id,
@@ -369,6 +374,8 @@ fun TeleForgeApp(
           responseTemplate = reply,
           parseMode = mode,
           buttonsJson = buttonsJson,
+          mediaType = mediaType,
+          mediaSource = mediaSource,
           caseSensitive = caseSensitive,
           priority = priority,
           isEnabled = enabled,

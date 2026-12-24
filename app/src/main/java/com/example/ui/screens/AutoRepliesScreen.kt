@@ -39,11 +39,14 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.data.local.AutoReplyEntity
 import com.example.data.local.MatchType
+import com.example.data.local.MediaType
+import com.example.data.local.ParseMode
 import com.example.ui.MainUiState
 import com.example.ui.components.BotSelectorStrip
 import com.example.ui.components.EmptyArtworkState
 import com.example.ui.components.MonoBadge
 import com.example.ui.components.SectionHeaderRow
+import com.example.ui.components.TelegramPreviewText
 
 private enum class RuleFilter(val label: String) {
   ALL("Todas"),
@@ -167,6 +170,8 @@ private fun AutoReplyCard(
   onDelete: () -> Unit,
 ) {
   val matchType = MatchType.fromKey(rule.matchType)
+  val mediaType = MediaType.fromKey(rule.mediaType)
+  val hasMedia = mediaType != MediaType.NONE && rule.mediaSource.isNotBlank()
   val isRegex = matchType == MatchType.REGEX
 
   Card(
@@ -217,12 +222,10 @@ private fun AutoReplyCard(
         )
       }
 
-      Text(
+      TelegramPreviewText(
         text = rule.responseTemplate,
-        style = MaterialTheme.typography.bodyMedium,
-        color = MaterialTheme.colorScheme.onSurfaceVariant,
+        parseMode = ParseMode.fromKey(rule.parseMode),
         maxLines = 2,
-        overflow = TextOverflow.Ellipsis,
       )
 
       Row(
@@ -239,6 +242,13 @@ private fun AutoReplyCard(
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
           )
+          if (hasMedia) {
+            MonoBadge(
+              text = mediaType.label,
+              containerColor = MaterialTheme.colorScheme.tertiaryContainer,
+              contentColor = MaterialTheme.colorScheme.onTertiaryContainer,
+            )
+          }
           if (rule.hitCount > 0) {
             Text(
               text = "· ${rule.hitCount} envíos",

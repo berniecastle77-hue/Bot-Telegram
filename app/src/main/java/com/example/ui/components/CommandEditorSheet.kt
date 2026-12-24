@@ -45,13 +45,16 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
 import com.example.data.local.BotCommandEntity
+import com.example.data.local.GroupAdminPack
 import com.example.data.local.InlineButton
 import com.example.data.local.InlineButtonCodec
+import com.example.data.local.MediaType
 import com.example.data.local.ParseMode
 import com.example.domain.BotReplyEngine
 import com.example.ui.theme.JetBrainsMonoFontFamily
 
-val TemplateVariables = listOf("{nombre}", "{usuario}", "{args}", "{chat_id}", "{fecha}", "{hora}", "{mensaje}")
+val TemplateVariables =
+  listOf("{nombre}", "{usuario}", "{grupo}", "{target}", "{motivo}", "{args}", "{chat_id}", "{fecha}", "{hora}", "{mensaje}")
 
 @Composable
 fun VariableChipsRow(
@@ -124,6 +127,14 @@ fun InlineButtonsEditor(
           Spacer(modifier = Modifier.width(4.dp))
           Text(if (showAddRow) "Cerrar" else "Añadir")
         }
+      }
+
+      if (buttons.none { it.callbackData == GroupAdminPack.CLOSE_MESSAGE_CALLBACK }) {
+        AssistChip(
+          onClick = { buttons.add(GroupAdminPack.CLOSE_BUTTON) },
+          label = { Text("Añadir «✅ Listo» (cerrar)") },
+          modifier = Modifier.height(48.dp).testTag("add_close_button_chip"),
+        )
       }
 
       if (buttons.isNotEmpty()) {
@@ -249,6 +260,8 @@ fun CommandEditorSheet(
     responseTemplate: String,
     parseMode: ParseMode,
     buttonsJson: String,
+    mediaType: MediaType,
+    mediaSource: String,
     isEnabled: Boolean,
   ) -> Unit,
   onDismiss: () -> Unit,
@@ -267,6 +280,12 @@ fun CommandEditorSheet(
     )
   }
   var isEnabled by remember(existingCommand) { mutableStateOf(existingCommand?.isEnabled ?: true) }
+  var mediaType by remember(existingCommand) {
+    mutableStateOf(MediaType.fromKey(existingCommand?.mediaType))
+  }
+  var mediaSource by remember(existingCommand) {
+    mutableStateOf(existingCommand?.mediaSource.orEmpty())
+  }
   val buttons = remember(existingCommand) {
     mutableStateListOf<InlineButton>().apply {
       addAll(InlineButtonCodec.decode(existingCommand?.buttonsJson))
@@ -347,6 +366,36 @@ fun CommandEditorSheet(
       )
 
       Text(
+        text = "Estilo visual rápido (HTML)",
+        style = MaterialTheme.typography.labelMedium,
+        color = MaterialTheme.colorScheme.onSurfaceVariant,
+      )
+      Row(
+        modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
+      ) {
+        listOf(
+            "Negrita" to "<b>Texto</b>",
+            "Cursiva" to "<i>Texto</i>",
+            "Código" to "<code>/cmd</code>",
+            "Cita" to "<blockquote>Nota destacada</blockquote>",
+            "Separador" to "\n━━━━━━━━━━━━━━━━━━\n",
+          )
+          .forEach { (label, snippet) ->
+            AssistChip(
+              onClick = {
+                parseMode = ParseMode.HTML
+                response +=
+                  if (response.isEmpty() || response.endsWith("\n") || snippet.startsWith("\n")) snippet
+                  else " $snippet"
+              },
+              label = { Text(label, style = MaterialTheme.typography.labelMedium) },
+              modifier = Modifier.height(48.dp),
+            )
+          }
+      }
+
+      Text(
         text = "Insertar variable dinámica",
         style = MaterialTheme.typography.labelMedium,
         color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -369,6 +418,50 @@ fun CommandEditorSheet(
         }
       }
 
+      if (response.isNotBlank() || (mediaType != MediaType.NONE && mediaSource.isNotBlank())) {
+        Surface(
+          shape = RoundedCornerShape(16.dp),
+          color = MaterialTheme.colorScheme.surfaceContainer,
+          border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.35f)),
+        ) {
+          Column(
+            modifier = Modifier.fillMaxWidth().padding(14.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+          ) {
+            Text(
+              text = "Vista previa estilo Telegram",
+              style = MaterialTheme.typography.labelMedium,
+              color = MaterialTheme.colorScheme.primary,
+            )
+            if (mediaType != MediaType.NONE && mediaSource.isNotBlank()) {
+              MediaPreviewBox(mediaType = mediaType, mediaSource = mediaSource)
+            }
+            if (response.isNotBlank()) {
+              TelegramRichText(
+                text =
+                  response
+                    .replace("{nombre}", "Alex")
+                    .replace("{usuario}", "@alex")
+                    .replace("{grupo}", "Comunidad TeleForge")
+                    .replace("{target}", "@usuario")
+                    .replace("{motivo}", "Spam")
+                    .replace("{args}", "tema"),
+                parseMode = parseMode,
+              )
+            }
+          }
+        }
+      }
+
+      MediaAttachmentEditor(
+        mediaType = mediaType,
+        mediaSource = mediaSource,
+        onMediaChanged = { newType, newSource ->
+          mediaType = newType
+          mediaSource = newSource
+        },
+      )
+
       InlineButtonsEditor(buttons = buttons)
 
       Spacer(modifier = Modifier.height(4.dp))
@@ -390,6 +483,8 @@ fun CommandEditorSheet(
               response,
               parseMode,
               InlineButtonCodec.encode(buttons),
+              mediaType,
+              mediaSource,
               isEnabled,
             )
           },

@@ -6,6 +6,7 @@ import com.example.data.local.BotEntity
 import com.example.data.local.InlineButton
 import com.example.data.local.InlineButtonCodec
 import com.example.data.local.MatchType
+import com.example.data.local.MediaType
 import com.example.data.local.ParseMode
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -17,6 +18,9 @@ data class IncomingContext(
   val usernameHandle: String = "@usuario",
   val chatId: Long = 10042L,
   val botUsername: String = "",
+  val groupTitle: String = "este grupo",
+  val targetName: String = "",
+  val reason: String = "",
 )
 
 sealed interface MatchSource {
@@ -33,7 +37,12 @@ data class ReplyMatch(
   val buttons: List<InlineButton>,
   val source: MatchSource,
   val sourceLabel: String,
-)
+  val mediaType: MediaType = MediaType.NONE,
+  val mediaSource: String = "",
+) {
+  val hasMedia: Boolean
+    get() = mediaType != MediaType.NONE && mediaSource.isNotBlank()
+}
 
 /**
  * Pure Kotlin matching and template engine shared by live Telegram polling and the in-app simulator.
@@ -110,6 +119,9 @@ object BotReplyEngine {
     val cleanHandle =
       if (context.usernameHandle.startsWith("@")) context.usernameHandle
       else "@${context.usernameHandle}"
+    val resolvedTarget =
+      context.targetName.ifBlank { args.substringBefore(' ').ifBlank { "usuario" } }
+    val resolvedReason = context.reason.ifBlank { args.ifBlank { "No especificado" } }
 
     return template
       .replace("{nombre}", context.userName)
@@ -119,6 +131,9 @@ object BotReplyEngine {
       .replace("{args}", args)
       .replace("{fecha}", dateFmt)
       .replace("{hora}", timeFmt)
+      .replace("{grupo}", context.groupTitle.ifBlank { "este grupo" })
+      .replace("{target}", resolvedTarget)
+      .replace("{motivo}", resolvedReason)
   }
 
   fun evaluate(
@@ -159,6 +174,8 @@ object BotReplyEngine {
             buttons = InlineButtonCodec.decode(matched.buttonsJson),
             source = MatchSource.Command(matched),
             sourceLabel = "Comando /${matched.command}",
+            mediaType = MediaType.fromKey(matched.mediaType),
+            mediaSource = matched.mediaSource.trim(),
           )
         }
       }
@@ -175,6 +192,8 @@ object BotReplyEngine {
           buttons = InlineButtonCodec.decode(rule.buttonsJson),
           source = MatchSource.AutoReply(rule),
           sourceLabel = "Regla: ${rule.name}",
+          mediaType = MediaType.fromKey(rule.mediaType),
+          mediaSource = rule.mediaSource.trim(),
         )
       }
     }

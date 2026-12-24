@@ -51,16 +51,19 @@ import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
-import androidx.core.text.HtmlCompat
 import com.example.data.local.BotLogEntity
+import com.example.data.local.GroupAdminPack
 import com.example.data.local.LogDirection
+import com.example.data.local.MediaType
 import com.example.data.local.ParseMode
 import com.example.ui.MainUiState
 import com.example.ui.SimMessage
 import com.example.ui.components.BotSelectorStrip
 import com.example.ui.components.EmptyArtworkState
+import com.example.ui.components.MediaPreviewBox
 import com.example.ui.components.MonoBadge
 import com.example.ui.components.SectionHeaderRow
+import com.example.ui.components.TelegramRichText
 import com.example.ui.theme.LocalTeleForgeColors
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -73,6 +76,8 @@ fun SimulatorScreen(
   onSelectBot: (Long) -> Unit,
   onCreateBot: () -> Unit,
   onSendSimulated: (String) -> Unit,
+  onInlineButtonClick: (Long, String) -> Unit,
+  onDismissMessage: (Long) -> Unit,
   onClearSimulator: () -> Unit,
   onClearLogs: () -> Unit,
   contentPadding: PaddingValues,
@@ -157,6 +162,8 @@ fun SimulatorScreen(
           commands = uiState.selectedCommands.filter { it.isEnabled }.map { "/${it.command}" },
           messages = messages,
           onSend = onSendSimulated,
+          onInlineButtonClick = onInlineButtonClick,
+          onDismissMessage = onDismissMessage,
           modifier = Modifier.weight(1f),
         )
       } else {
@@ -175,6 +182,8 @@ private fun ChatSimulatorPane(
   commands: List<String>,
   messages: List<SimMessage>,
   onSend: (String) -> Unit,
+  onInlineButtonClick: (Long, String) -> Unit,
+  onDismissMessage: (Long) -> Unit,
   modifier: Modifier = Modifier,
 ) {
   var draft by remember { mutableStateOf("") }
@@ -243,23 +252,18 @@ private fun ChatSimulatorPane(
               modifier = Modifier.widthIn(max = 300.dp),
             ) {
               Column(
-                modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
-                verticalArrangement = Arrangement.spacedBy(4.dp),
+                modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp),
               ) {
-                val renderedText =
-                  remember(msg.text, msg.parseMode) {
-                    if (msg.parseMode == ParseMode.HTML) {
-                      HtmlCompat.fromHtml(
-                          msg.text.replace("\n", "<br/>"),
-                          HtmlCompat.FROM_HTML_MODE_COMPACT,
-                        )
-                        .toString()
-                    } else {
-                      msg.text
-                    }
-                  }
-                Text(
-                  text = renderedText,
+                if (!alignEnd && msg.mediaType != MediaType.NONE && msg.mediaSource.isNotBlank()) {
+                  MediaPreviewBox(
+                    mediaType = msg.mediaType,
+                    mediaSource = msg.mediaSource,
+                  )
+                }
+                TelegramRichText(
+                  text = msg.text,
+                  parseMode = if (alignEnd) ParseMode.PLAIN else msg.parseMode,
                   style = MaterialTheme.typography.bodyMedium,
                   color = MaterialTheme.colorScheme.onSurface,
                 )
@@ -277,47 +281,76 @@ private fun ChatSimulatorPane(
               }
             }
 
-            // Inline keyboard preview buttons
+            // Inline keyboard preview buttons (rows of 2, plus optional full-width close button)
             if (!alignEnd && msg.buttons.isNotEmpty()) {
-              Spacer(modifier = Modifier.height(4.dp))
-              Row(
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                modifier = Modifier.widthIn(max = 300.dp),
+              val regularButtons =
+                msg.buttons.filter { it.callbackData != GroupAdminPack.CLOSE_MESSAGE_CALLBACK }.take(6)
+              val closeButtons =
+                msg.buttons.filter { it.callbackData == GroupAdminPack.CLOSE_MESSAGE_CALLBACK }.take(1)
+              Column(
+                verticalArrangement = Arrangement.spacedBy(5.dp),
+                modifier = Modifier.padding(top = 5.dp).widthIn(max = 300.dp),
               ) {
-                msg.buttons.take(2).forEach { btn ->
-                  Surface(
-                    onClick = {
-                      if (btn.url.isNotBlank()) {
-                        runCatching { uriHandler.openUri(btn.url) }
-                      } else {
-                        onSend(btn.callbackData.ifBlank { btn.text })
-                      }
-                    },
-                    shape = RoundedCornerShape(10.dp),
-                    color = MaterialTheme.colorScheme.surfaceContainerHigh,
-                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.4f)),
-                    modifier = Modifier.weight(1f).height(48.dp),
+                regularButtons.chunked(2).forEach { rowButtons ->
+                  Row(
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    modifier = Modifier.fillMaxWidth(),
                   ) {
-                    Row(
-                      horizontalArrangement = Arrangement.Center,
-                      verticalAlignment = Alignment.CenterVertically,
-                      modifier = Modifier.padding(horizontal = 8.dp),
-                    ) {
+                    rowButtons.forEach { btn ->
+                      Surface(
+                        onClick = {
+                          if (btn.url.isNotBlank()) {
+                            runCatching { uriHandler.openUri(btn.url) }
+                          } else {
+                            onInlineButtonClick(msg.id, btn.callbackData.ifBlank { btn.text })
+                          }
+                        },
+                        shape = RoundedCornerShape(10.dp),
+                        color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.45f)),
+                        modifier = Modifier.weight(1f).height(48.dp),
+                      ) {
+                        Row(
+                          horizontalArrangement = Arrangement.Center,
+                          verticalAlignment = Alignment.CenterVertically,
+                          modifier = Modifier.padding(horizontal = 8.dp),
+                        ) {
+                          Text(
+                            text = btn.text,
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.primary,
+                            maxLines = 1,
+                          )
+                          if (btn.url.isNotBlank()) {
+                            Spacer(modifier = Modifier.width(4.dp))
+                            Icon(
+                              Icons.Rounded.OpenInNew,
+                              contentDescription = null,
+                              tint = MaterialTheme.colorScheme.primary,
+                              modifier = Modifier.size(13.dp),
+                            )
+                          }
+                        }
+                      }
+                    }
+                  }
+                }
+                closeButtons.forEach { btn ->
+                  Surface(
+                    onClick = { onDismissMessage(msg.id) },
+                    shape = RoundedCornerShape(10.dp),
+                    color = MaterialTheme.colorScheme.surfaceContainerHighest,
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                    modifier = Modifier.fillMaxWidth().height(48.dp).testTag("sim_close_button"),
+                  ) {
+                    Box(contentAlignment = Alignment.Center) {
                       Text(
                         text = btn.text,
                         style = MaterialTheme.typography.labelMedium,
-                        color = MaterialTheme.colorScheme.primary,
+                        fontWeight = FontWeight.SemiBold,
+                        color = MaterialTheme.colorScheme.onSurface,
                         maxLines = 1,
                       )
-                      if (btn.url.isNotBlank()) {
-                        Spacer(modifier = Modifier.width(4.dp))
-                        Icon(
-                          Icons.Rounded.OpenInNew,
-                          contentDescription = null,
-                          tint = MaterialTheme.colorScheme.primary,
-                          modifier = Modifier.size(13.dp),
-                        )
-                      }
                     }
                   }
                 }

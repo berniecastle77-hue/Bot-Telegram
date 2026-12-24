@@ -41,6 +41,9 @@ interface BotDao {
   @Query("SELECT * FROM bot_commands WHERE botId = :botId ORDER BY sortOrder ASC, command ASC")
   fun observeCommandsForBot(botId: Long): Flow<List<BotCommandEntity>>
 
+  @Query("SELECT * FROM bot_commands WHERE botId = :botId ORDER BY sortOrder ASC, command ASC")
+  suspend fun getAllCommandsForBot(botId: Long): List<BotCommandEntity>
+
   @Query("SELECT * FROM bot_commands WHERE botId = :botId AND isEnabled = 1 ORDER BY sortOrder ASC, command ASC")
   suspend fun getEnabledCommandsForBot(botId: Long): List<BotCommandEntity>
 
@@ -65,6 +68,9 @@ interface BotDao {
 
   @Query("SELECT * FROM auto_replies WHERE botId = :botId ORDER BY priority DESC, updatedAt DESC")
   fun observeAutoRepliesForBot(botId: Long): Flow<List<AutoReplyEntity>>
+
+  @Query("SELECT * FROM auto_replies WHERE botId = :botId ORDER BY priority DESC, updatedAt DESC")
+  suspend fun getAllAutoRepliesForBot(botId: Long): List<AutoReplyEntity>
 
   @Query("SELECT * FROM auto_replies WHERE botId = :botId AND isEnabled = 1 ORDER BY priority DESC, updatedAt DESC")
   suspend fun getEnabledAutoRepliesForBot(botId: Long): List<AutoReplyEntity>

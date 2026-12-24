@@ -8,6 +8,7 @@ import com.example.data.local.BotCommandEntity
 import com.example.data.local.BotEntity
 import com.example.data.local.BotLogEntity
 import com.example.data.local.InlineButton
+import com.example.data.local.MediaType
 import com.example.data.local.ParseMode
 import com.example.data.remote.TgUser
 import com.example.data.repository.BotRepository
@@ -38,6 +39,8 @@ data class SimMessage(
   val matchedBy: String? = null,
   val parseMode: ParseMode = ParseMode.PLAIN,
   val buttons: List<InlineButton> = emptyList(),
+  val mediaType: MediaType = MediaType.NONE,
+  val mediaSource: String = "",
 )
 
 data class MainUiState(
@@ -248,10 +251,23 @@ class BotViewModel(
       repository.createDemoTemplateBot().fold(
         onSuccess = { id ->
           transient.value = transient.value.copy(selectedBotId = id)
-          _messages.tryEmit("Plantilla de ejemplo creada. Pruébala en el simulador.")
+          _messages.tryEmit("Plantilla de admin de grupos cargada. Pruébala en el simulador.")
         },
         onFailure = { err ->
           _messages.tryEmit(err.message ?: "Error al crear plantilla.")
+        },
+      )
+    }
+  }
+
+  fun installGroupAdminPack(bot: BotEntity) {
+    viewModelScope.launch {
+      repository.installGroupAdminPack(bot.id).fold(
+        onSuccess = { (cmds, rules) ->
+          _messages.tryEmit("Pack visual aplicado: $cmds comandos y $rules reglas actualizadas.")
+        },
+        onFailure = { err ->
+          _messages.tryEmit(err.message ?: "No se pudo instalar el pack de administración.")
         },
       )
     }
@@ -272,7 +288,7 @@ class BotViewModel(
 
   fun deleteBot(bot: BotEntity) {
     viewModelScope.launch {
-      pollingManager.stopBot(bot.id)
+      pollingManager.stopBot(bot.id, logOnStop = false)
       repository.deleteBot(bot)
       _messages.tryEmit("Bot «${bot.name}» eliminado.")
     }
@@ -286,6 +302,8 @@ class BotViewModel(
     responseTemplate: String,
     parseMode: ParseMode,
     buttonsJson: String,
+    mediaType: MediaType,
+    mediaSource: String,
     isEnabled: Boolean,
     onSuccess: () -> Unit,
   ) {
@@ -299,6 +317,8 @@ class BotViewModel(
           responseTemplate = responseTemplate,
           parseMode = parseMode.name,
           buttonsJson = buttonsJson,
+          mediaType = mediaType.name,
+          mediaSource = if (mediaType == MediaType.NONE) "" else mediaSource.trim(),
           isEnabled = isEnabled,
           usageCount = existing?.usageCount ?: 0,
           sortOrder = existing?.sortOrder ?: uiState.value.selectedCommands.size,
@@ -350,6 +370,8 @@ class BotViewModel(
     responseTemplate: String,
     parseMode: ParseMode,
     buttonsJson: String,
+    mediaType: MediaType,
+    mediaSource: String,
     caseSensitive: Boolean,
     priority: Int,
     isEnabled: Boolean,
@@ -366,6 +388,8 @@ class BotViewModel(
           responseTemplate = responseTemplate,
           parseMode = parseMode.name,
           buttonsJson = buttonsJson,
+          mediaType = mediaType.name,
+          mediaSource = if (mediaType == MediaType.NONE) "" else mediaSource.trim(),
           caseSensitive = caseSensitive,
           priority = priority,
           isEnabled = isEnabled,
@@ -418,8 +442,10 @@ class BotViewModel(
             text = text,
             userName = displayUserName,
             usernameHandle = "@${displayUserName.lowercase(Locale.ROOT)}",
-            chatId = 987654L,
+            chatId = -1001928374L,
             botUsername = bot.username,
+            groupTitle = "Comunidad ${bot.name}",
+            targetName = "@usuario_ejemplo",
           ),
       )
 
@@ -435,6 +461,8 @@ class BotViewModel(
             matchedBy = match.sourceLabel,
             parseMode = match.parseMode,
             buttons = match.buttons,
+            mediaType = match.mediaType,
+            mediaSource = match.mediaSource,
           )
         )
       } else {
@@ -453,6 +481,58 @@ class BotViewModel(
     val currentMap = _simMessagesByBot.value.toMutableMap()
     val updatedList = currentMap[bot.id].orEmpty() + newEntries
     currentMap[bot.id] = updatedList
+    _simMessagesByBot.value = currentMap
+  }
+
+  fun editSimMessage(messageId: Long, callbackData: String, displayUserName: String = "Alex") {
+    val bot = uiState.value.selectedBot ?: return
+    val text = callbackData.trim()
+    if (text.isEmpty()) return
+
+    val match =
+      BotReplyEngine.evaluate(
+        bot = bot,
+        commands = uiState.value.selectedCommands,
+        autoReplies = uiState.value.selectedAutoReplies,
+        context =
+          IncomingContext(
+            text = text,
+            userName = displayUserName,
+            usernameHandle = "@${displayUserName.lowercase(Locale.ROOT)}",
+            chatId = -1001928374L,
+            botUsername = bot.username,
+            groupTitle = "Comunidad ${bot.name}",
+            targetName = "@usuario_ejemplo",
+          ),
+      ) ?: return
+
+    val timeStr = SimpleDateFormat("HH:mm", Locale("es", "ES")).format(Date())
+    val currentMap = _simMessagesByBot.value.toMutableMap()
+    val updatedList =
+      currentMap[bot.id].orEmpty().map { msg ->
+        if (msg.id == messageId && !msg.isFromUser) {
+          msg.copy(
+            text = match.text,
+            timestampLabel = timeStr,
+            matchedBy = "Editado en sitio → ${match.sourceLabel}",
+            parseMode = match.parseMode,
+            buttons = match.buttons,
+            mediaType = match.mediaType,
+            mediaSource = match.mediaSource,
+          )
+        } else {
+          msg
+        }
+      }
+    currentMap[bot.id] = updatedList
+    _simMessagesByBot.value = currentMap
+  }
+
+  fun dismissSimMessage(messageId: Long) {
+    val bot = uiState.value.selectedBot ?: return
+    val currentMap = _simMessagesByBot.value.toMutableMap()
+    val filtered = currentMap[bot.id].orEmpty().filterNot { it.id == messageId }
+    currentMap[bot.id] = filtered
     _simMessagesByBot.value = currentMap
   }
 

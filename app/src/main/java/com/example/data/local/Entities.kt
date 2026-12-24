@@ -18,6 +18,18 @@ enum class ParseMode(val label: String, val apiValue: String?) {
   }
 }
 
+enum class MediaType(val label: String) {
+  NONE("Solo texto"),
+  PHOTO("Imagen"),
+  VIDEO("Video"),
+  ANIMATION("GIF");
+
+  companion object {
+    fun fromKey(key: String?): MediaType =
+      entries.firstOrNull { it.name.equals(key, ignoreCase = true) } ?: NONE
+  }
+}
+
 enum class MatchType(val label: String, val hint: String) {
   CONTAINS("Contiene", "Activa si el mensaje incluye alguna palabra clave"),
   EXACT("Exacta", "Activa solo si el mensaje coincide exactamente"),
@@ -131,6 +143,8 @@ data class BotCommandEntity(
   val responseTemplate: String,
   val parseMode: String = ParseMode.PLAIN.name,
   val buttonsJson: String = "[]",
+  val mediaType: String = MediaType.NONE.name,
+  val mediaSource: String = "",
   val isEnabled: Boolean = true,
   val usageCount: Int = 0,
   val sortOrder: Int = 0,
@@ -159,6 +173,8 @@ data class AutoReplyEntity(
   val responseTemplate: String,
   val parseMode: String = ParseMode.PLAIN.name,
   val buttonsJson: String = "[]",
+  val mediaType: String = MediaType.NONE.name,
+  val mediaSource: String = "",
   val caseSensitive: Boolean = false,
   val priority: Int = 50,
   val isEnabled: Boolean = true,

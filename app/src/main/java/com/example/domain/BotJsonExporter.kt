@@ -6,6 +6,7 @@ import com.example.data.local.BotEntity
 import com.example.data.local.InlineButton
 import com.example.data.local.InlineButtonCodec
 import com.example.data.local.MatchType
+import com.example.data.local.MediaType
 import com.example.data.local.ParseMode
 import org.json.JSONArray
 import org.json.JSONObject
@@ -43,6 +44,8 @@ object BotJsonExporter {
           put("responseTemplate", cmd.responseTemplate)
           put("parseMode", cmd.parseMode)
           put("isEnabled", cmd.isEnabled)
+          put("mediaType", cmd.mediaType)
+          put("mediaSource", cmd.mediaSource)
           put("buttons", JSONArray(cmd.buttonsJson))
         }
       )
@@ -61,6 +64,8 @@ object BotJsonExporter {
           put("caseSensitive", rule.caseSensitive)
           put("priority", rule.priority)
           put("isEnabled", rule.isEnabled)
+          put("mediaType", rule.mediaType)
+          put("mediaSource", rule.mediaSource)
           put("buttons", JSONArray(rule.buttonsJson))
         }
       )
@@ -91,6 +96,8 @@ object BotJsonExporter {
               responseTemplate = resp,
               parseMode = ParseMode.fromKey(obj.optString("parseMode")).name,
               buttonsJson = safeButtons,
+              mediaType = MediaType.fromKey(obj.optString("mediaType")).name,
+              mediaSource = obj.optString("mediaSource").trim(),
               isEnabled = obj.optBoolean("isEnabled", true),
               sortOrder = i,
             )
@@ -117,6 +124,8 @@ object BotJsonExporter {
               responseTemplate = resp,
               parseMode = ParseMode.fromKey(obj.optString("parseMode")).name,
               buttonsJson = safeButtons,
+              mediaType = MediaType.fromKey(obj.optString("mediaType")).name,
+              mediaSource = obj.optString("mediaSource").trim(),
               caseSensitive = obj.optBoolean("caseSensitive", false),
               priority = obj.optInt("priority", 50).coerceIn(1, 100),
               isEnabled = obj.optBoolean("isEnabled", true),

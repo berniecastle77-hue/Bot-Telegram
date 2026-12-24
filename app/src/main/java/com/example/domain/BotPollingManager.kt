@@ -1,5 +1,6 @@
 package com.example.domain
 
+import com.example.data.local.GroupAdminPack
 import com.example.data.local.LogDirection
 import com.example.data.repository.BotRepository
 import kotlinx.coroutines.CancellationException
@@ -20,6 +21,7 @@ import kotlinx.coroutines.launch
 class BotPollingManager(private val repository: BotRepository) {
   private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
   private val jobs = mutableMapOf<Long, Job>()
+  private val groupAdminExecutor = GroupAdminActionExecutor(repository)
 
   private val _activeBotIds = MutableStateFlow<Set<Long>>(emptySet())
   val activeBotIds: StateFlow<Set<Long>> = _activeBotIds.asStateFlow()
@@ -71,6 +73,66 @@ class BotPollingManager(private val repository: BotRepository) {
                   val message = update.message
                   val callback = update.callbackQuery
 
+                  // Welcome newly joined members automatically using /bienvenida if configured
+                  val newMembers = message?.newChatMembers
+                  if (message != null && !newMembers.isNullOrEmpty()) {
+                    val commands = repository.getEnabledCommands(botId)
+                    val welcomeCmd = commands.firstOrNull { it.command.equals("bienvenida", ignoreCase = true) }
+                    if (welcomeCmd != null) {
+                      for (member in newMembers.filter { !it.isBot }) {
+                        val memberName = member.firstName.ifBlank { "nuevo miembro" }
+                        val handle = member.username?.let { "@$it" } ?: "@id_${member.id}"
+                        val match =
+                          BotReplyEngine.evaluate(
+                            bot = latestBot,
+                            commands = listOf(welcomeCmd),
+                            autoReplies = emptyList(),
+                            context =
+                              IncomingContext(
+                                text = "/bienvenida",
+                                userName = memberName,
+                                usernameHandle = handle,
+                                chatId = message.chat.id,
+                                botUsername = latestBot.username,
+                                groupTitle = message.chat.title ?: "este grupo",
+                              ),
+                          )
+                        if (match != null) {
+                          repository.sendReply(token, message.chat.id, match)
+                        }
+                      }
+                    }
+                  }
+
+                  // Farewell departing members automatically using /despedida if configured
+                  val leftMember = message?.leftChatMember
+                  if (message != null && leftMember != null && !leftMember.isBot) {
+                    val commands = repository.getEnabledCommands(botId)
+                    val farewellCmd = commands.firstOrNull { it.command.equals("despedida", ignoreCase = true) }
+                    if (farewellCmd != null) {
+                      val memberName = leftMember.firstName.ifBlank { "miembro" }
+                      val handle = leftMember.username?.let { "@$it" } ?: "@id_${leftMember.id}"
+                      val match =
+                        BotReplyEngine.evaluate(
+                          bot = latestBot,
+                          commands = listOf(farewellCmd),
+                          autoReplies = emptyList(),
+                          context =
+                            IncomingContext(
+                              text = "/despedida",
+                              userName = memberName,
+                              usernameHandle = handle,
+                              chatId = message.chat.id,
+                              botUsername = latestBot.username,
+                              groupTitle = message.chat.title ?: "este grupo",
+                            ),
+                        )
+                      if (match != null) {
+                        repository.sendReply(token, message.chat.id, match)
+                      }
+                    }
+                  }
+
                   if (message != null && !message.text.isNullOrBlank()) {
                     val user = message.from
                     val displayName =
@@ -78,6 +140,7 @@ class BotPollingManager(private val repository: BotRepository) {
                         .joinToString(" ")
                         .ifBlank { message.chat.title ?: "Usuario" }
                     val handle = user?.username?.let { "@$it" } ?: "@id_${user?.id ?: 0}"
+                    val groupTitle = message.chat.title ?: "este grupo"
                     val chatLabel = "Chat ${message.chat.id} · $displayName"
 
                     repository.log(
@@ -88,6 +151,22 @@ class BotPollingManager(private val repository: BotRepository) {
                       chatLabel,
                     )
 
+                    // Execute real Telegram group-admin moderation actions when applicable
+                    val handledModeration =
+                      groupAdminExecutor.tryExecute(
+                        bot = latestBot,
+                        token = token,
+                        message = message,
+                        chatLabel = chatLabel,
+                      )
+                    if (handledModeration) {
+                      continue
+                    }
+
+                    val targetName =
+                      message.replyToMessage?.from?.let {
+                        it.username?.let { u -> "@$u" } ?: it.firstName
+                      }.orEmpty()
                     val commands = repository.getEnabledCommands(botId)
                     val rules = repository.getEnabledAutoReplies(botId)
                     val match =
@@ -102,6 +181,8 @@ class BotPollingManager(private val repository: BotRepository) {
                             usernameHandle = handle,
                             chatId = message.chat.id,
                             botUsername = latestBot.username,
+                            groupTitle = groupTitle,
+                            targetName = targetName,
                           ),
                       )
 
@@ -132,6 +213,33 @@ class BotPollingManager(private val repository: BotRepository) {
                   } else if (callback != null) {
                     val dataText = callback.data.orEmpty()
                     val chatId = callback.message?.chat?.id
+                    val messageId = callback.message?.messageId
+                    if (dataText == GroupAdminPack.CLOSE_MESSAGE_CALLBACK) {
+                      repository.answerCallback(token, callback.id, "Cerrado")
+                      if (chatId != null && messageId != null) {
+                        repository.deleteMessage(token, chatId, messageId).fold(
+                          onSuccess = {
+                            repository.log(
+                              botId,
+                              LogDirection.SYSTEM,
+                              "Mensaje cerrado (Listo)",
+                              "Se eliminó la ventana #$messageId al pulsar Listo.",
+                              "Chat $chatId",
+                            )
+                          },
+                          onFailure = { err ->
+                            repository.log(
+                              botId,
+                              LogDirection.ERROR,
+                              "No se pudo cerrar el mensaje",
+                              err.message ?: "Verifica que el bot pueda eliminar mensajes.",
+                              "Chat $chatId",
+                            )
+                          },
+                        )
+                      }
+                      continue
+                    }
                     repository.answerCallback(token, callback.id)
                     if (chatId != null && dataText.isNotBlank()) {
                       val commands = repository.getEnabledCommands(botId)
@@ -153,15 +261,50 @@ class BotPollingManager(private val repository: BotRepository) {
                             ),
                         )
                       if (match != null) {
-                        repository.sendReply(token, chatId, match).onSuccess {
-                          repository.recordMatchUsage(botId, match)
-                          repository.log(
-                            botId,
-                            LogDirection.OUTGOING,
-                            "Botón → ${match.sourceLabel}",
-                            match.text,
-                            "Chat $chatId · $displayName",
+                        val chatInfo = "Chat $chatId · $displayName"
+                        val currentHasMedia = callback.message?.hasMedia == true
+                        val canEditInPlace = messageId != null && !currentHasMedia && !match.hasMedia
+                        if (canEditInPlace) {
+                          repository.editReply(token, chatId, messageId, match).fold(
+                            onSuccess = { edited ->
+                              if (edited) {
+                                repository.recordMatchUsage(botId, match)
+                                repository.log(
+                                  botId,
+                                  LogDirection.OUTGOING,
+                                  "Editado → ${match.sourceLabel}",
+                                  match.text,
+                                  chatInfo,
+                                )
+                              }
+                            },
+                            onFailure = {
+                              repository.sendReply(token, chatId, match).onSuccess {
+                                repository.recordMatchUsage(botId, match)
+                                repository.log(
+                                  botId,
+                                  LogDirection.OUTGOING,
+                                  "Botón → ${match.sourceLabel}",
+                                  match.text,
+                                  chatInfo,
+                                )
+                              }
+                            },
                           )
+                        } else {
+                          if (messageId != null && (currentHasMedia || match.hasMedia)) {
+                            repository.deleteMessage(token, chatId, messageId)
+                          }
+                          repository.sendReply(token, chatId, match).onSuccess {
+                            repository.recordMatchUsage(botId, match)
+                            repository.log(
+                              botId,
+                              LogDirection.OUTGOING,
+                              "Botón → ${match.sourceLabel}",
+                              match.text,
+                              chatInfo,
+                            )
+                          }
                         }
                       }
                     }
@@ -190,10 +333,15 @@ class BotPollingManager(private val repository: BotRepository) {
     jobs[botId] = job
   }
 
-  fun stopBot(botId: Long, onStatusMessage: (String) -> Unit = {}) {
+  fun stopBot(
+    botId: Long,
+    logOnStop: Boolean = true,
+    onStatusMessage: (String) -> Unit = {},
+  ) {
     val job = jobs.remove(botId)
     job?.cancel()
     _activeBotIds.value = _activeBotIds.value - botId
+    if (!logOnStop) return
     scope.launch {
       repository.setBotRunning(botId, false)
       repository.log(botId, LogDirection.SYSTEM, "Bot detenido", "Se pausó la escucha de mensajes.")

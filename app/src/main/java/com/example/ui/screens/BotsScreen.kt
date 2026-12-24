@@ -260,7 +260,7 @@ fun BotsScreen(
                   color = MaterialTheme.colorScheme.onSurface,
                 )
                 Text(
-                  text = "Crea un bot local con /start, /ayuda, precios y una regla Regex.",
+                  text = "Crea un bot local con 37 comandos en formato visual y 8 filtros anti-spam.",
                   style = MaterialTheme.typography.bodySmall,
                   color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )

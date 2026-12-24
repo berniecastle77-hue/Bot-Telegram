@@ -44,6 +44,7 @@ import com.example.data.local.AutoReplyEntity
 import com.example.data.local.InlineButton
 import com.example.data.local.InlineButtonCodec
 import com.example.data.local.MatchType
+import com.example.data.local.MediaType
 import com.example.data.local.ParseMode
 import com.example.domain.BotReplyEngine
 import com.example.ui.theme.JetBrainsMonoFontFamily
@@ -60,6 +61,8 @@ fun AutoReplyEditorSheet(
     responseTemplate: String,
     parseMode: ParseMode,
     buttonsJson: String,
+    mediaType: MediaType,
+    mediaSource: String,
     caseSensitive: Boolean,
     priority: Int,
     isEnabled: Boolean,
@@ -81,6 +84,12 @@ fun AutoReplyEditorSheet(
     mutableFloatStateOf((existingRule?.priority ?: 50).toFloat())
   }
   var isEnabled by remember(existingRule) { mutableStateOf(existingRule?.isEnabled ?: true) }
+  var mediaType by remember(existingRule) {
+    mutableStateOf(MediaType.fromKey(existingRule?.mediaType))
+  }
+  var mediaSource by remember(existingRule) {
+    mutableStateOf(existingRule?.mediaSource.orEmpty())
+  }
   var testInput by remember { mutableStateOf("") }
   val buttons = remember(existingRule) {
     mutableStateListOf<InlineButton>().apply {
@@ -286,6 +295,15 @@ fun AutoReplyEditorSheet(
         }
       }
 
+      MediaAttachmentEditor(
+        mediaType = mediaType,
+        mediaSource = mediaSource,
+        onMediaChanged = { newType, newSource ->
+          mediaType = newType
+          mediaSource = newSource
+        },
+      )
+
       InlineButtonsEditor(buttons = buttons)
 
       Spacer(modifier = Modifier.height(4.dp))
@@ -308,6 +326,8 @@ fun AutoReplyEditorSheet(
               response,
               parseMode,
               InlineButtonCodec.encode(buttons),
+              mediaType,
+              mediaSource,
               caseSensitive,
               priority.toInt(),
               isEnabled,

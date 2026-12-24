@@ -133,4 +133,56 @@ class BotReplyEngineTest {
     assertEquals("No entendí: xyz desconocido", match?.text)
     assertEquals(MatchSource.Fallback, match?.source)
   }
+
+  @Test
+  fun evaluate_rendersGroupAdminVariablesAndInviteLinkRegex() {
+    val commands =
+      listOf(
+        BotCommandEntity(
+          id = 20,
+          botId = 1,
+          command = "ban",
+          description = "Banear",
+          responseTemplate = "Baneado {target} en {grupo}. Motivo: {motivo}",
+        )
+      )
+    val rules =
+      listOf(
+        AutoReplyEntity(
+          id = 21,
+          botId = 1,
+          name = "Anti-invitaciones",
+          triggerPattern = "(https?://)?(t\\.me|telegram\\.me)/(joinchat/|\\+)[A-Za-z0-9_-]+",
+          matchType = MatchType.REGEX.name,
+          responseTemplate = "Sin enlaces, {nombre}",
+          priority = 95,
+        )
+      )
+
+    val banMatch =
+      BotReplyEngine.evaluate(
+        bot = bot,
+        commands = commands,
+        autoReplies = rules,
+        context =
+          IncomingContext(
+            text = "/ban Spam repetido",
+            userName = "Admin",
+            groupTitle = "Comunidad Dev",
+            targetName = "@spammer",
+          ),
+      )
+    assertNotNull(banMatch)
+    assertEquals("Baneado @spammer en Comunidad Dev. Motivo: Spam repetido", banMatch?.text)
+
+    val inviteMatch =
+      BotReplyEngine.evaluate(
+        bot = bot,
+        commands = commands,
+        autoReplies = rules,
+        context = IncomingContext(text = "Únete ya a https://t.me/+AbCdEf1234", userName = "Luis"),
+      )
+    assertNotNull(inviteMatch)
+    assertTrue(inviteMatch!!.source is MatchSource.AutoReply)
+  }
 }
