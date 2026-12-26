@@ -64,22 +64,48 @@ object LinkDetector {
   fun containsAnyLink(rawText: String): Boolean =
     containsDisallowedLink(rawText, "")
 
-  fun containsDisallowedLink(message: TgMessage, allowedDomainsCsv: String): Boolean {
+  fun containsDisallowedLink(message: TgMessage, allowedDomainsCsv: String): Boolean =
+    findDisallowedLinks(message, allowedDomainsCsv).isNotEmpty()
+
+  fun containsDisallowedLink(rawText: String, allowedDomainsCsv: String): Boolean =
+    findDisallowedLinks(rawText, allowedDomainsCsv).isNotEmpty()
+
+  /**
+   * Returns up to [maxResults] unique disallowed links found in the message text, caption,
+   * or Telegram URL / hidden text_link entities.
+   */
+  fun findDisallowedLinks(
+    message: TgMessage,
+    allowedDomainsCsv: String,
+    maxResults: Int = 5,
+  ): List<String> {
     val allowed = parseAllowedDomains(allowedDomainsCsv)
-    if (hasDisallowedLinkEntity(message.text.orEmpty(), message.entities, allowed)) return true
-    if (hasDisallowedLinkEntity(message.caption.orEmpty(), message.captionEntities, allowed)) return true
-    return containsDisallowedLink(message.text.orEmpty(), allowed) ||
-      containsDisallowedLink(message.caption.orEmpty(), allowed)
+    val found = LinkedHashSet<String>()
+    collectDisallowedLinkEntities(message.text.orEmpty(), message.entities, allowed, found)
+    collectDisallowedLinkEntities(message.caption.orEmpty(), message.captionEntities, allowed, found)
+    collectDisallowedLinks(message.text.orEmpty(), allowed, found)
+    collectDisallowedLinks(message.caption.orEmpty(), allowed, found)
+    return found.take(maxResults)
   }
 
-  fun containsDisallowedLink(rawText: String, allowedDomainsCsv: String): Boolean {
+  fun findDisallowedLinks(
+    rawText: String,
+    allowedDomainsCsv: String,
+    maxResults: Int = 5,
+  ): List<String> {
     val allowed = parseAllowedDomains(allowedDomainsCsv)
-    return containsDisallowedLink(rawText, allowed)
+    val found = LinkedHashSet<String>()
+    collectDisallowedLinks(rawText, allowed, found)
+    return found.take(maxResults)
   }
 
-  private fun containsDisallowedLink(rawText: String, allowed: Set<String>): Boolean {
+  private fun collectDisallowedLinks(
+    rawText: String,
+    allowed: Set<String>,
+    out: MutableSet<String>,
+  ) {
     val text = rawText.trim()
-    if (text.isEmpty()) return false
+    if (text.isEmpty()) return
 
     val candidates = mutableListOf<String>()
     schemeUrlRegex.findAll(text).forEach { candidates.add(it.value) }
@@ -88,21 +114,23 @@ object LinkDetector {
     bareDomainRegex.findAll(text).forEach { candidates.add(it.value) }
     ipv4LinkRegex.findAll(text).filter { isValidIpv4Host(it.value) }.forEach { candidates.add(it.value) }
 
-    if (candidates.isEmpty()) return false
-    if (allowed.isEmpty()) return true
-    return candidates.any { link -> !isHostAllowed(link, allowed) }
+    for (link in candidates) {
+      if (allowed.isEmpty() || !isHostAllowed(link, allowed)) {
+        out.add(link.trimEnd('.', ',', ';', ')', ']', '>'))
+      }
+    }
   }
 
-  private fun hasDisallowedLinkEntity(
+  private fun collectDisallowedLinkEntities(
     sourceText: String,
     entities: List<TgMessageEntity>?,
     allowed: Set<String>,
-  ): Boolean {
-    if (entities.isNullOrEmpty()) return false
+    out: MutableSet<String>,
+  ) {
+    if (entities.isNullOrEmpty()) return
     for (entity in entities) {
       val type = entity.type.lowercase()
       if (type !in linkEntityTypes) continue
-      if (allowed.isEmpty()) return true
       val url =
         if (type == "text_link") {
           entity.url.orEmpty()
@@ -110,10 +138,11 @@ object LinkDetector {
           val start = entity.offset.coerceIn(0, sourceText.length)
           val end = (entity.offset + entity.length).coerceIn(start, sourceText.length)
           sourceText.substring(start, end)
-        }
-      if (url.isBlank() || !isHostAllowed(url, allowed)) return true
+        }.trim()
+      if (allowed.isEmpty() || url.isBlank() || !isHostAllowed(url, allowed)) {
+        if (url.isNotBlank()) out.add(url) else out.add("[enlace oculto]")
+      }
     }
-    return false
   }
 
   private fun isHostAllowed(candidate: String, allowed: Set<String>): Boolean {

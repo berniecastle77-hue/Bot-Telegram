@@ -46,7 +46,8 @@ class GroupAdminActionExecutor(private val repository: BotRepository) {
     val sender = message.from ?: return false
     if (sender.isBot) return false
 
-    if (!LinkDetector.containsDisallowedLink(message, bot.allowedDomains)) return false
+    val blockedLinks = LinkDetector.findDisallowedLinks(message, bot.allowedDomains)
+    if (blockedLinks.isEmpty()) return false
 
     val chatId = message.chat.id
     if (repository.isChatAdmin(token, chatId, sender.id)) return false
@@ -63,11 +64,12 @@ class GroupAdminActionExecutor(private val repository: BotRepository) {
 
     val rawLabel = formatUserLabel(sender.username, sender.firstName)
     val count = repository.incrementWarn(bot.id, chatId, sender.id, "Envío de enlace", rawLabel)
+    val actionResult =
+      if (count >= warnLimit) applyThresholdAction(bot.id, token, chatId, sender.id, action) else null
     val noticeText =
       if (count >= warnLimit) {
-        val actionResult = applyThresholdAction(bot.id, token, chatId, sender.id, action)
         "🚫 <b>Enlace Bloqueado · $warnLimit/$warnLimit</b>\n━━━━━━━━━━━━━━━━━━\n" +
-          "$deleteNote\n<blockquote>${buildActionSummary(userLabel, groupTitle, warnLimit, action, actionResult)}</blockquote>"
+          "$deleteNote\n<blockquote>${buildActionSummary(userLabel, groupTitle, warnLimit, action, actionResult!!)}</blockquote>"
       } else {
         "🚫 <b>Enlace No Permitido</b>\n━━━━━━━━━━━━━━━━━━\n" +
           "$deleteNote\n" +
@@ -92,11 +94,30 @@ class GroupAdminActionExecutor(private val repository: BotRepository) {
     if (sentId != null && bot.autoDeleteWarningSec > 0) {
       onScheduleDelete(chatId, sentId, bot.autoDeleteWarningSec)
     }
+    val actionDesc = buildGuardLogAction(deleteRes, action, actionResult, count >= warnLimit)
+    val resultDesc = buildGuardLogResult(deleteRes, actionResult)
     repository.sendModLog(
-      bot,
-      token,
-      if (count >= warnLimit) "Anti-link · ${action.label}" else "Anti-link · Warn $count/$warnLimit",
-      "<b>Grupo:</b> $groupTitle\n<b>Usuario:</b> $userLabel\n<b>Estado:</b> $count/$warnLimit",
+      bot = bot,
+      token = token,
+      icon = "🚫",
+      title = if (count >= warnLimit) "ANTI-LINK · ${action.label.uppercase(Locale.ROOT)}" else "ANTI-LINK · WARN $count/$warnLimit",
+      detailHtml =
+        ModLogFormatter.buildDetail(
+          chatLabelHtml = ModLogFormatter.formatChat(message.chat),
+          targetUserHtml = ModLogFormatter.formatUser(sender),
+          moderatorHtml = "Sistema automático",
+          reason = "Enlace no permitido",
+          warnProgress = "$count/$warnLimit",
+          action = actionDesc,
+          result = resultDesc,
+          contentType = ModLogFormatter.describeMedia(message),
+          detectedLinks = blockedLinks,
+          messageId = message.messageId,
+          messageLink = if (deleteRes.isFailure) ModLogFormatter.formatMessageLink(message.chat, message.messageId) else null,
+          messageSnippet = ModLogFormatter.extractSnippet(message),
+          botUsername = bot.username,
+          hashtags = if (count >= warnLimit) listOf("antilink", "sancion", action.name) else listOf("antilink", "warn"),
+        ),
     )
     return true
   }
@@ -135,11 +156,12 @@ class GroupAdminActionExecutor(private val repository: BotRepository) {
       else "⚠️ <i>No pude borrar el mensaje (revisa permisos de eliminar mensajes).</i>"
 
     val count = repository.incrementWarn(bot.id, chatId, sender.id, reason, rawLabel)
+    val actionResult =
+      if (count >= warnLimit) applyThresholdAction(bot.id, token, chatId, sender.id, action) else null
     val noticeText =
       if (count >= warnLimit) {
-        val actionResult = applyThresholdAction(bot.id, token, chatId, sender.id, action)
         "🛡 <b>Contenido Bloqueado · $warnLimit/$warnLimit</b>\n━━━━━━━━━━━━━━━━━━\n" +
-          "$deleteNote\n<blockquote>${buildActionSummary(userLabel, groupTitle, warnLimit, action, actionResult)}</blockquote>"
+          "$deleteNote\n<blockquote>${buildActionSummary(userLabel, groupTitle, warnLimit, action, actionResult!!)}</blockquote>"
       } else {
         "🛡 <b>Contenido No Permitido</b>\n━━━━━━━━━━━━━━━━━━\n" +
           "$deleteNote\n" +
@@ -165,10 +187,26 @@ class GroupAdminActionExecutor(private val repository: BotRepository) {
       onScheduleDelete(chatId, sentId, bot.autoDeleteWarningSec)
     }
     repository.sendModLog(
-      bot,
-      token,
-      if (count >= warnLimit) "Filtro · ${action.label}" else "Filtro · Warn $count/$warnLimit",
-      "<b>Grupo:</b> $groupTitle\n<b>Usuario:</b> $userLabel\n<b>Motivo:</b> $safeReason",
+      bot = bot,
+      token = token,
+      icon = "🛡",
+      title = if (count >= warnLimit) "FILTRO · ${action.label.uppercase(Locale.ROOT)}" else "FILTRO · WARN $count/$warnLimit",
+      detailHtml =
+        ModLogFormatter.buildDetail(
+          chatLabelHtml = ModLogFormatter.formatChat(message.chat),
+          targetUserHtml = ModLogFormatter.formatUser(sender),
+          moderatorHtml = "Sistema automático",
+          reason = reason,
+          warnProgress = "$count/$warnLimit",
+          action = buildGuardLogAction(deleteRes, action, actionResult, count >= warnLimit),
+          result = buildGuardLogResult(deleteRes, actionResult),
+          contentType = ModLogFormatter.describeMedia(message),
+          messageId = message.messageId,
+          messageLink = if (deleteRes.isFailure) ModLogFormatter.formatMessageLink(message.chat, message.messageId) else null,
+          messageSnippet = ModLogFormatter.extractSnippet(message),
+          botUsername = bot.username,
+          hashtags = if (count >= warnLimit) listOf("filtro", "sancion", action.name) else listOf("filtro", "warn"),
+        ),
     )
     return true
   }
@@ -253,11 +291,12 @@ class GroupAdminActionExecutor(private val repository: BotRepository) {
 
     val rawLabel = formatUserLabel(sender.username, sender.firstName)
     val count = repository.incrementWarn(bot.id, chatId, sender.id, "Flood / spam rápido", rawLabel)
+    val actionResult =
+      if (count >= warnLimit) applyThresholdAction(bot.id, token, chatId, sender.id, action) else null
     val noticeText =
       if (count >= warnLimit) {
-        val actionResult = applyThresholdAction(bot.id, token, chatId, sender.id, action)
         "🌊 <b>Anti-Flood Activado · $warnLimit/$warnLimit</b>\n━━━━━━━━━━━━━━━━━━\n" +
-          "$deleteNote\n<blockquote>${buildActionSummary(userLabel, groupTitle, warnLimit, action, actionResult)}</blockquote>"
+          "$deleteNote\n<blockquote>${buildActionSummary(userLabel, groupTitle, warnLimit, action, actionResult!!)}</blockquote>"
       } else {
         "🌊 <b>Demasiados Mensajes Seguidos</b>\n━━━━━━━━━━━━━━━━━━\n" +
           "$deleteNote\n" +
@@ -283,10 +322,26 @@ class GroupAdminActionExecutor(private val repository: BotRepository) {
       onScheduleDelete(chatId, sentId, bot.autoDeleteWarningSec)
     }
     repository.sendModLog(
-      bot,
-      token,
-      if (count >= warnLimit) "Anti-flood · ${action.label}" else "Anti-flood · Warn $count/$warnLimit",
-      "<b>Grupo:</b> $groupTitle\n<b>Usuario:</b> $userLabel",
+      bot = bot,
+      token = token,
+      icon = "🌊",
+      title = if (count >= warnLimit) "ANTI-FLOOD · ${action.label.uppercase(Locale.ROOT)}" else "ANTI-FLOOD · WARN $count/$warnLimit",
+      detailHtml =
+        ModLogFormatter.buildDetail(
+          chatLabelHtml = ModLogFormatter.formatChat(message.chat),
+          targetUserHtml = ModLogFormatter.formatUser(sender),
+          moderatorHtml = "Sistema automático",
+          reason = "Flood / spam rápido (> $limit msgs en 5 s)",
+          warnProgress = "$count/$warnLimit",
+          action = buildGuardLogAction(deleteRes, action, actionResult, count >= warnLimit),
+          result = buildGuardLogResult(deleteRes, actionResult),
+          contentType = ModLogFormatter.describeMedia(message),
+          messageId = message.messageId,
+          messageLink = if (deleteRes.isFailure) ModLogFormatter.formatMessageLink(message.chat, message.messageId) else null,
+          messageSnippet = ModLogFormatter.extractSnippet(message),
+          botUsername = bot.username,
+          hashtags = if (count >= warnLimit) listOf("antiflood", "sancion", action.name) else listOf("antiflood", "warn"),
+        ),
     )
     return true
   }
@@ -438,6 +493,11 @@ class GroupAdminActionExecutor(private val repository: BotRepository) {
           ?: args.substringBefore(' ').ifBlank { "usuario" }
       )
 
+    val moderatorHtml = message.from?.let { ModLogFormatter.formatUser(it) } ?: "Administrador"
+    val targetUserHtml =
+      targetUser?.let { ModLogFormatter.formatUser(it) }
+        ?: args.substringBefore(' ').toLongOrNull()?.let { ModLogFormatter.formatUserById(it) }
+
     when (cmd) {
       "ban" -> {
         val userId = targetUser?.id ?: args.substringBefore(' ').toLongOrNull()
@@ -445,7 +505,8 @@ class GroupAdminActionExecutor(private val repository: BotRepository) {
           sendText(bot.id, token, chatId, "Responde al mensaje del usuario o usa <code>/ban ID</code>.", chatLabel, "Ayuda /ban", message.messageId)
           return true
         }
-        val reason = escapeHtml(args.ifBlank { "Incumplimiento de normas" })
+        val rawReason = args.ifBlank { "Incumplimiento de normas" }
+        val reason = escapeHtml(rawReason)
         val res = repository.banChatMember(token, chatId, userId)
         val reply =
           res.fold(
@@ -453,6 +514,27 @@ class GroupAdminActionExecutor(private val repository: BotRepository) {
             onFailure = { "⚠️ No se pudo bloquear: ${escapeHtml(it.message ?: "")}" },
           )
         sendText(bot.id, token, chatId, reply, chatLabel, "Acción /ban", message.messageId)
+        repository.sendModLog(
+          bot = bot,
+          token = token,
+          icon = "🔨",
+          title = "BAN MANUAL (/ban)",
+          detailHtml =
+            ModLogFormatter.buildDetail(
+              chatLabelHtml = ModLogFormatter.formatChat(message.chat),
+              targetUserHtml = targetUserHtml ?: ModLogFormatter.formatUserById(userId),
+              moderatorHtml = moderatorHtml,
+              reason = rawReason,
+              action = "Bloqueo permanente (/ban)",
+              result = res.fold(onSuccess = { "OK" }, onFailure = { "Error: ${it.message ?: "sin permisos"}" }),
+              messageId = replied?.messageId ?: message.messageId,
+              messageLink = ModLogFormatter.formatMessageLink(message.chat, replied?.messageId ?: message.messageId),
+              messageSnippet = replied?.let { ModLogFormatter.extractSnippet(it) },
+              contentType = replied?.let { ModLogFormatter.describeMedia(it) },
+              botUsername = bot.username,
+              hashtags = listOf("ban", "sancion", "moderacion"),
+            ),
+        )
         return true
       }
       "unban" -> {
@@ -468,6 +550,24 @@ class GroupAdminActionExecutor(private val repository: BotRepository) {
             onFailure = { "⚠️ No se pudo desbloquear: ${escapeHtml(it.message ?: "")}" },
           )
         sendText(bot.id, token, chatId, reply, chatLabel, "Acción /unban", message.messageId)
+        repository.sendModLog(
+          bot = bot,
+          token = token,
+          icon = "✅",
+          title = "DESBLOQUEO (/unban)",
+          detailHtml =
+            ModLogFormatter.buildDetail(
+              chatLabelHtml = ModLogFormatter.formatChat(message.chat),
+              targetUserHtml = targetUserHtml ?: ModLogFormatter.formatUserById(userId),
+              moderatorHtml = moderatorHtml,
+              action = "Usuario desbloqueado (/unban)",
+              result = res.fold(onSuccess = { "OK" }, onFailure = { "Error: ${it.message ?: "sin permisos"}" }),
+              messageId = message.messageId,
+              messageLink = ModLogFormatter.formatMessageLink(message.chat, message.messageId),
+              botUsername = bot.username,
+              hashtags = listOf("unban", "moderacion"),
+            ),
+        )
         return true
       }
       "kick" -> {
@@ -485,6 +585,27 @@ class GroupAdminActionExecutor(private val repository: BotRepository) {
             "⚠️ No se pudo expulsar: ${escapeHtml(banRes.exceptionOrNull()?.message ?: "")}"
           }
         sendText(bot.id, token, chatId, reply, chatLabel, "Acción /kick", message.messageId)
+        repository.sendModLog(
+          bot = bot,
+          token = token,
+          icon = "🚪",
+          title = "EXPULSIÓN (/kick)",
+          detailHtml =
+            ModLogFormatter.buildDetail(
+              chatLabelHtml = ModLogFormatter.formatChat(message.chat),
+              targetUserHtml = targetUserHtml ?: ModLogFormatter.formatUserById(userId),
+              moderatorHtml = moderatorHtml,
+              reason = args.takeIf { it.isNotBlank() && it.toLongOrNull() == null },
+              action = "Expulsión temporal (puede reingresar)",
+              result = banRes.fold(onSuccess = { "OK" }, onFailure = { "Error: ${it.message ?: "sin permisos"}" }),
+              messageId = replied?.messageId ?: message.messageId,
+              messageLink = ModLogFormatter.formatMessageLink(message.chat, replied?.messageId ?: message.messageId),
+              messageSnippet = replied?.let { ModLogFormatter.extractSnippet(it) },
+              contentType = replied?.let { ModLogFormatter.describeMedia(it) },
+              botUsername = bot.username,
+              hashtags = listOf("kick", "sancion", "moderacion"),
+            ),
+        )
         return true
       }
       "mute" -> {
@@ -503,6 +624,27 @@ class GroupAdminActionExecutor(private val repository: BotRepository) {
             onFailure = { "⚠️ No se pudo silenciar: ${escapeHtml(it.message ?: "")}" },
           )
         sendText(bot.id, token, chatId, reply, chatLabel, "Acción /mute", message.messageId)
+        repository.sendModLog(
+          bot = bot,
+          token = token,
+          icon = "🔇",
+          title = "SILENCIO (/mute)",
+          detailHtml =
+            ModLogFormatter.buildDetail(
+              chatLabelHtml = ModLogFormatter.formatChat(message.chat),
+              targetUserHtml = targetUserHtml ?: ModLogFormatter.formatUserById(userId),
+              moderatorHtml = moderatorHtml,
+              action = "Usuario silenciado ($durationLabel)",
+              result = res.fold(onSuccess = { "OK" }, onFailure = { "Error: ${it.message ?: "sin permisos"}" }),
+              extras = listOf("Duración" to durationLabel),
+              messageId = replied?.messageId ?: message.messageId,
+              messageLink = ModLogFormatter.formatMessageLink(message.chat, replied?.messageId ?: message.messageId),
+              messageSnippet = replied?.let { ModLogFormatter.extractSnippet(it) },
+              contentType = replied?.let { ModLogFormatter.describeMedia(it) },
+              botUsername = bot.username,
+              hashtags = listOf("mute", "sancion", "moderacion"),
+            ),
+        )
         return true
       }
       "unmute" -> {
@@ -518,6 +660,24 @@ class GroupAdminActionExecutor(private val repository: BotRepository) {
             onFailure = { "⚠️ No se pudo quitar el silencio: ${escapeHtml(it.message ?: "")}" },
           )
         sendText(bot.id, token, chatId, reply, chatLabel, "Acción /unmute", message.messageId)
+        repository.sendModLog(
+          bot = bot,
+          token = token,
+          icon = "🔊",
+          title = "SILENCIO RETIRADO (/unmute)",
+          detailHtml =
+            ModLogFormatter.buildDetail(
+              chatLabelHtml = ModLogFormatter.formatChat(message.chat),
+              targetUserHtml = targetUserHtml ?: ModLogFormatter.formatUserById(userId),
+              moderatorHtml = moderatorHtml,
+              action = "Permisos de escritura restaurados",
+              result = res.fold(onSuccess = { "OK" }, onFailure = { "Error: ${it.message ?: "sin permisos"}" }),
+              messageId = replied?.messageId ?: message.messageId,
+              messageLink = ModLogFormatter.formatMessageLink(message.chat, replied?.messageId ?: message.messageId),
+              botUsername = bot.username,
+              hashtags = listOf("unmute", "moderacion"),
+            ),
+        )
         return true
       }
       "warn" -> {
@@ -531,10 +691,10 @@ class GroupAdminActionExecutor(private val repository: BotRepository) {
         val rawTargetLabel =
           targetUser?.let { formatUserLabel(it.username, it.firstName) } ?: args.substringBefore(' ').ifBlank { "usuario" }
         val count = repository.incrementWarn(bot.id, chatId, userId, reason, rawTargetLabel)
+        val actionResult = if (count >= warnLimit) applyThresholdAction(bot.id, token, chatId, userId, action) else null
         val reply =
           if (count >= warnLimit) {
-            val actionResult = applyThresholdAction(bot.id, token, chatId, userId, action)
-            "⚠️ <b>$targetName</b> alcanzó <b>$warnLimit/$warnLimit</b> advertencias.\nMotivo: $safeReason\n${buildActionSummary(targetName, groupTitle, warnLimit, action, actionResult)}"
+            "⚠️ <b>$targetName</b> alcanzó <b>$warnLimit/$warnLimit</b> advertencias.\nMotivo: $safeReason\n${buildActionSummary(targetName, groupTitle, warnLimit, action, actionResult!!)}"
           } else {
             "⚠️ <b>Advertencia $count/$warnLimit</b> para <b>$targetName</b>.\nMotivo: $safeReason\n<i>Al llegar a $warnLimit/$warnLimit: ${action.label}.</i>"
           }
@@ -543,6 +703,30 @@ class GroupAdminActionExecutor(private val repository: BotRepository) {
         if (sentId != null && bot.autoDeleteWarningSec > 0) {
           onScheduleDelete(chatId, sentId, bot.autoDeleteWarningSec)
         }
+        repository.sendModLog(
+          bot = bot,
+          token = token,
+          icon = "⚠️",
+          title = if (count >= warnLimit) "WARN · ${action.label.uppercase(Locale.ROOT)}" else "ADVERTENCIA ($count/$warnLimit)",
+          detailHtml =
+            ModLogFormatter.buildDetail(
+              chatLabelHtml = ModLogFormatter.formatChat(message.chat),
+              targetUserHtml = targetUserHtml ?: ModLogFormatter.formatUserById(userId, rawTargetLabel),
+              moderatorHtml = moderatorHtml,
+              reason = reason,
+              warnProgress = "$count/$warnLimit",
+              action =
+                if (count >= warnLimit) "Límite alcanzado · ${action.label}"
+                else "Advertencia manual registrada",
+              result = actionResult?.fold(onSuccess = { "OK" }, onFailure = { "Error: ${it.message ?: "sin permisos"}" }) ?: "OK",
+              messageId = replied?.messageId ?: message.messageId,
+              messageLink = ModLogFormatter.formatMessageLink(message.chat, replied?.messageId ?: message.messageId),
+              messageSnippet = replied?.let { ModLogFormatter.extractSnippet(it) },
+              contentType = replied?.let { ModLogFormatter.describeMedia(it) },
+              botUsername = bot.username,
+              hashtags = if (count >= warnLimit) listOf("warn", "sancion", action.name) else listOf("warn", "moderacion"),
+            ),
+        )
         return true
       }
       "warns" -> {
@@ -563,6 +747,25 @@ class GroupAdminActionExecutor(private val repository: BotRepository) {
         }
         repository.resetWarn(bot.id, chatId, userId)
         sendText(bot.id, token, chatId, "🧹 Advertencias de <b>$targetName</b> reiniciadas a 0.", chatLabel, "Acción /resetwarns", message.messageId)
+        repository.sendModLog(
+          bot = bot,
+          token = token,
+          icon = "🧹",
+          title = "ADVERTENCIAS REINICIADAS",
+          detailHtml =
+            ModLogFormatter.buildDetail(
+              chatLabelHtml = ModLogFormatter.formatChat(message.chat),
+              targetUserHtml = targetUserHtml ?: ModLogFormatter.formatUserById(userId),
+              moderatorHtml = moderatorHtml,
+              warnProgress = "0/$warnLimit",
+              action = "Contador reiniciado (/resetwarns)",
+              result = "OK",
+              messageId = message.messageId,
+              messageLink = ModLogFormatter.formatMessageLink(message.chat, message.messageId),
+              botUsername = bot.username,
+              hashtags = listOf("resetwarns", "moderacion"),
+            ),
+        )
         return true
       }
       "pin" -> {
@@ -577,6 +780,26 @@ class GroupAdminActionExecutor(private val repository: BotRepository) {
             onFailure = { "⚠️ No se pudo fijar el mensaje: ${escapeHtml(it.message ?: "")}" },
           )
         sendText(bot.id, token, chatId, reply, chatLabel, "Acción /pin", message.messageId)
+        repository.sendModLog(
+          bot = bot,
+          token = token,
+          icon = "📌",
+          title = "MENSAJE FIJADO (/pin)",
+          detailHtml =
+            ModLogFormatter.buildDetail(
+              chatLabelHtml = ModLogFormatter.formatChat(message.chat),
+              targetUserHtml = replied.from?.let { ModLogFormatter.formatUser(it) },
+              moderatorHtml = moderatorHtml,
+              action = "Mensaje fijado en el grupo",
+              result = res.fold(onSuccess = { "OK" }, onFailure = { "Error: ${it.message ?: "sin permisos"}" }),
+              contentType = ModLogFormatter.describeMedia(replied),
+              messageId = replied.messageId,
+              messageLink = ModLogFormatter.formatMessageLink(message.chat, replied.messageId),
+              messageSnippet = ModLogFormatter.extractSnippet(replied),
+              botUsername = bot.username,
+              hashtags = listOf("pin", "moderacion"),
+            ),
+        )
         return true
       }
       "unpin" -> {
@@ -587,6 +810,23 @@ class GroupAdminActionExecutor(private val repository: BotRepository) {
             onFailure = { "⚠️ No se pudo desfijar: ${escapeHtml(it.message ?: "")}" },
           )
         sendText(bot.id, token, chatId, reply, chatLabel, "Acción /unpin", message.messageId)
+        repository.sendModLog(
+          bot = bot,
+          token = token,
+          icon = "📍",
+          title = "MENSAJE DESFIJADO (/unpin)",
+          detailHtml =
+            ModLogFormatter.buildDetail(
+              chatLabelHtml = ModLogFormatter.formatChat(message.chat),
+              moderatorHtml = moderatorHtml,
+              action = if (replied != null) "Mensaje #${replied.messageId} desfijado" else "Último mensaje fijado retirado",
+              result = res.fold(onSuccess = { "OK" }, onFailure = { "Error: ${it.message ?: "sin permisos"}" }),
+              messageId = replied?.messageId,
+              messageLink = replied?.let { ModLogFormatter.formatMessageLink(message.chat, it.messageId) },
+              botUsername = bot.username,
+              hashtags = listOf("unpin", "moderacion"),
+            ),
+        )
         return true
       }
       "del" -> {
@@ -601,6 +841,25 @@ class GroupAdminActionExecutor(private val repository: BotRepository) {
         } else {
           sendText(bot.id, token, chatId, "⚠️ No se pudo borrar: ${escapeHtml(delTarget.exceptionOrNull()?.message ?: "")}", chatLabel, "Error /del", message.messageId)
         }
+        repository.sendModLog(
+          bot = bot,
+          token = token,
+          icon = "🗑",
+          title = "MENSAJE ELIMINADO (/del)",
+          detailHtml =
+            ModLogFormatter.buildDetail(
+              chatLabelHtml = ModLogFormatter.formatChat(message.chat),
+              targetUserHtml = replied.from?.let { ModLogFormatter.formatUser(it) },
+              moderatorHtml = moderatorHtml,
+              action = "Eliminación manual de mensaje",
+              result = delTarget.fold(onSuccess = { "OK" }, onFailure = { "Error: ${it.message ?: "sin permisos"}" }),
+              contentType = ModLogFormatter.describeMedia(replied),
+              messageId = replied.messageId,
+              messageSnippet = ModLogFormatter.extractSnippet(replied),
+              botUsername = bot.username,
+              hashtags = listOf("del", "moderacion"),
+            ),
+        )
         return true
       }
       "lock" -> {
@@ -614,6 +873,21 @@ class GroupAdminActionExecutor(private val repository: BotRepository) {
             onFailure = { "⚠️ No se pudo bloquear el chat: ${escapeHtml(it.message ?: "")}" },
           )
         sendText(bot.id, token, chatId, reply, chatLabel, "Acción /lock", message.messageId)
+        repository.sendModLog(
+          bot = bot,
+          token = token,
+          icon = "🔒",
+          title = "CHAT BLOQUEADO (/lock)",
+          detailHtml =
+            ModLogFormatter.buildDetail(
+              chatLabelHtml = ModLogFormatter.formatChat(message.chat),
+              moderatorHtml = moderatorHtml,
+              action = "Solo administradores pueden escribir",
+              result = res.fold(onSuccess = { "OK" }, onFailure = { "Error: ${it.message ?: "sin permisos"}" }),
+              botUsername = bot.username,
+              hashtags = listOf("lock", "moderacion"),
+            ),
+        )
         return true
       }
       "unlock" -> {
@@ -627,6 +901,21 @@ class GroupAdminActionExecutor(private val repository: BotRepository) {
             onFailure = { "⚠️ No se pudo desbloquear el chat: ${escapeHtml(it.message ?: "")}" },
           )
         sendText(bot.id, token, chatId, reply, chatLabel, "Acción /unlock", message.messageId)
+        repository.sendModLog(
+          bot = bot,
+          token = token,
+          icon = "🔓",
+          title = "CHAT DESBLOQUEADO (/unlock)",
+          detailHtml =
+            ModLogFormatter.buildDetail(
+              chatLabelHtml = ModLogFormatter.formatChat(message.chat),
+              moderatorHtml = moderatorHtml,
+              action = "Todos los miembros pueden escribir",
+              result = res.fold(onSuccess = { "OK" }, onFailure = { "Error: ${it.message ?: "sin permisos"}" }),
+              botUsername = bot.username,
+              hashtags = listOf("unlock", "moderacion"),
+            ),
+        )
         return true
       }
       "raid" -> {
@@ -655,10 +944,21 @@ class GroupAdminActionExecutor(private val repository: BotRepository) {
           else "✅ <b>Modo anti-raid desactivado</b>\nEl ingreso al grupo vuelve a la normalidad."
         sendText(bot.id, token, chatId, reply, chatLabel, "Acción /raid $mode", message.messageId)
         repository.sendModLog(
-          bot,
-          token,
-          if (nextEnabled) "Anti-raid ACTIVADO" else "Anti-raid desactivado",
-          "<b>Grupo:</b> $groupTitle",
+          bot = bot,
+          token = token,
+          icon = if (nextEnabled) "🚨" else "✅",
+          title = if (nextEnabled) "ANTI-RAID ACTIVADO" else "ANTI-RAID DESACTIVADO",
+          detailHtml =
+            ModLogFormatter.buildDetail(
+              chatLabelHtml = ModLogFormatter.formatChat(message.chat),
+              moderatorHtml = moderatorHtml,
+              action =
+                if (nextEnabled) "Expulsión automática de nuevos miembros habilitada"
+                else "Ingreso normal restaurado",
+              result = "OK",
+              botUsername = bot.username,
+              hashtags = if (nextEnabled) listOf("antiraid", "alerta") else listOf("antiraid"),
+            ),
         )
         return true
       }
@@ -685,6 +985,24 @@ class GroupAdminActionExecutor(private val repository: BotRepository) {
             onFailure = { "⚠️ ${escapeHtml(it.message ?: "No se pudo guardar.")}" },
           )
         sendText(bot.id, token, chatId, reply, chatLabel, "Acción /save", message.messageId)
+        res.onSuccess { key ->
+          repository.sendModLog(
+            bot = bot,
+            token = token,
+            icon = "📝",
+            title = "NOTA GUARDADA (#$key)",
+            detailHtml =
+              ModLogFormatter.buildDetail(
+                chatLabelHtml = ModLogFormatter.formatChat(message.chat),
+                moderatorHtml = moderatorHtml,
+                action = "Nota #$key creada/actualizada",
+                result = "OK",
+                messageSnippet = content,
+                botUsername = bot.username,
+                hashtags = listOf("notas", "save"),
+              ),
+          )
+        }
         return true
       }
       "delnote" -> {
@@ -694,10 +1012,28 @@ class GroupAdminActionExecutor(private val repository: BotRepository) {
           return true
         }
         val deleted = repository.deleteNoteByKey(bot.id, noteName)
+        val cleanKey = noteName.removePrefix("#")
         val reply =
-          if (deleted) "🗑 Nota <code>#${escapeHtml(noteName.removePrefix("#"))}</code> eliminada."
-          else "No existe ninguna nota llamada <code>#${escapeHtml(noteName.removePrefix("#"))}</code>."
+          if (deleted) "🗑 Nota <code>#${escapeHtml(cleanKey)}</code> eliminada."
+          else "No existe ninguna nota llamada <code>#${escapeHtml(cleanKey)}</code>."
         sendText(bot.id, token, chatId, reply, chatLabel, "Acción /delnote", message.messageId)
+        if (deleted) {
+          repository.sendModLog(
+            bot = bot,
+            token = token,
+            icon = "🗑",
+            title = "NOTA ELIMINADA (#$cleanKey)",
+            detailHtml =
+              ModLogFormatter.buildDetail(
+                chatLabelHtml = ModLogFormatter.formatChat(message.chat),
+                moderatorHtml = moderatorHtml,
+                action = "Nota #$cleanKey eliminada",
+                result = "OK",
+                botUsername = bot.username,
+                hashtags = listOf("notas", "delnote"),
+              ),
+          )
+        }
         return true
       }
     }
@@ -780,11 +1116,41 @@ class GroupAdminActionExecutor(private val repository: BotRepository) {
     )
   }
 
+  private fun buildGuardLogAction(
+    deleteRes: Result<Unit>,
+    action: WarnAction,
+    actionResult: Result<Unit>?,
+    reachedLimit: Boolean,
+  ): String {
+    val deletePart = if (deleteRes.isSuccess) "Mensaje eliminado" else "No se pudo borrar el mensaje"
+    val warnPart =
+      if (reachedLimit) {
+        if (actionResult?.isSuccess == true) "Límite alcanzado · ${action.label}"
+        else "Límite alcanzado · falló ${action.label}"
+      } else {
+        "Advertencia aplicada"
+      }
+    return "$deletePart · $warnPart"
+  }
+
+  private fun buildGuardLogResult(
+    deleteRes: Result<Unit>,
+    actionResult: Result<Unit>?,
+  ): String {
+    val issues = mutableListOf<String>()
+    if (deleteRes.isFailure) {
+      issues.add("borrado: ${deleteRes.exceptionOrNull()?.message ?: "sin permisos"}")
+    }
+    if (actionResult != null && actionResult.isFailure) {
+      issues.add("sanción: ${actionResult.exceptionOrNull()?.message ?: "sin permisos"}")
+    }
+    return if (issues.isEmpty()) "OK" else "Parcial (${issues.joinToString("; ")})"
+  }
+
   private fun formatUserLabel(username: String?, firstName: String): String =
     username?.let { "@$it" } ?: firstName.ifBlank { "Usuario" }
 
-  private fun escapeHtml(raw: String): String =
-    raw.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
+  private fun escapeHtml(raw: String): String = ModLogFormatter.escapeHtml(raw)
 
   companion object {
     const val CAPTCHA_VERIFY_PREFIX = "tf_verify:"

@@ -432,9 +432,18 @@ class BotRepository(
   /**
    * Forwards a compact moderation log card to the bot's configured private admin log channel (if set).
    */
-  suspend fun sendModLog(bot: BotEntity, token: String, title: String, detailHtml: String) {
+  suspend fun sendModLog(
+    bot: BotEntity,
+    token: String,
+    title: String,
+    detailHtml: String,
+    icon: String = "📋",
+  ) {
     val logChatId = bot.logChannelId.trim().toLongOrNull() ?: return
-    val text = "📋 <b>$title</b>\n━━━━━━━━━━━━━━━━━━\n$detailHtml"
+    val safeTitle = com.example.domain.ModLogFormatter.escapeHtml(title)
+    val header = if (icon.isBlank()) "<b>$safeTitle</b>" else "$icon <b>$safeTitle</b>"
+    val rawText = "$header\n━━━━━━━━━━━━━━━━━━\n$detailHtml"
+    val text = if (rawText.length > 4000) rawText.take(3999) + "…" else rawText
     val match =
       ReplyMatch(
         text = text,

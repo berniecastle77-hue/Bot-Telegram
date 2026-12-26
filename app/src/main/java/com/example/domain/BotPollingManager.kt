@@ -107,6 +107,22 @@ class BotPollingManager(
                         scheduled.messageText,
                         "Chat ${scheduled.chatId}",
                       )
+                      repository.sendModLog(
+                        bot = currentBot,
+                        token = token,
+                        icon = "🗓",
+                        title = "MENSAJE PROGRAMADO ENVIADO",
+                        detailHtml =
+                          ModLogFormatter.buildDetail(
+                            chatLabelHtml = ModLogFormatter.formatChatById(scheduled.chatId),
+                            moderatorHtml = "Programador automático",
+                            action = "Anuncio enviado: ${scheduled.title}",
+                            result = "OK",
+                            messageSnippet = scheduled.messageText,
+                            botUsername = currentBot.username,
+                            hashtags = listOf("programado", "anuncio"),
+                          ),
+                      )
                     },
                     onFailure = { err ->
                       // Retry next cycle by pushing slightly forward on failure
@@ -117,6 +133,22 @@ class BotPollingManager(
                         "Error programado: ${scheduled.title}",
                         err.message ?: "No se pudo enviar el anuncio.",
                         "Chat ${scheduled.chatId}",
+                      )
+                      repository.sendModLog(
+                        bot = currentBot,
+                        token = token,
+                        icon = "⚠️",
+                        title = "ERROR EN PROGRAMADO",
+                        detailHtml =
+                          ModLogFormatter.buildDetail(
+                            chatLabelHtml = ModLogFormatter.formatChatById(scheduled.chatId),
+                            moderatorHtml = "Programador automático",
+                            action = "Falló anuncio: ${scheduled.title}",
+                            result = "Error: ${err.message ?: "no se pudo enviar"}",
+                            messageSnippet = scheduled.messageText,
+                            botUsername = currentBot.username,
+                            hashtags = listOf("programado", "error"),
+                          ),
                       )
                     },
                   )
@@ -158,6 +190,24 @@ class BotPollingManager(
                           "Chat $targetChatId actualizado automáticamente.",
                           "Chat $targetChatId",
                         )
+                        repository.sendModLog(
+                          bot = currentBot,
+                          token = token,
+                          icon = if (shouldLock) "🌙" else "☀️",
+                          title = if (shouldLock) "MODO NOCTURNO · BLOQUEADO" else "MODO NOCTURNO · ABIERTO",
+                          detailHtml =
+                            ModLogFormatter.buildDetail(
+                              chatLabelHtml = ModLogFormatter.formatChatById(targetChatId),
+                              moderatorHtml = "Programador automático",
+                              action =
+                                if (shouldLock) "Chat cerrado hasta las ${currentBot.nightModeEndHour}:00"
+                                else "Chat abierto automáticamente",
+                              result = "OK",
+                              extras = listOf("Horario" to "${currentBot.nightModeStartHour}:00 – ${currentBot.nightModeEndHour}:00"),
+                              botUsername = currentBot.username,
+                              hashtags = listOf("modonocturno", if (shouldLock) "lock" else "unlock"),
+                            ),
+                        )
                       } else {
                         repository.log(
                           botId,
@@ -165,6 +215,21 @@ class BotPollingManager(
                           "Error modo nocturno",
                           res.exceptionOrNull()?.message ?: "No se pudieron cambiar permisos.",
                           "Chat $targetChatId",
+                        )
+                        repository.sendModLog(
+                          bot = currentBot,
+                          token = token,
+                          icon = "⚠️",
+                          title = "ERROR MODO NOCTURNO",
+                          detailHtml =
+                            ModLogFormatter.buildDetail(
+                              chatLabelHtml = ModLogFormatter.formatChatById(targetChatId),
+                              moderatorHtml = "Programador automático",
+                              action = if (shouldLock) "Intento de bloqueo fallido" else "Intento de apertura fallido",
+                              result = "Error: ${res.exceptionOrNull()?.message ?: "sin permisos"}",
+                              botUsername = currentBot.username,
+                              hashtags = listOf("modonocturno", "error"),
+                            ),
                         )
                       }
                     }
@@ -216,13 +281,32 @@ class BotPollingManager(
                             "$memberName expulsado por modo anti-raid.",
                             "Chat ${message.chat.id} · $memberName",
                           )
-                          repository.sendModLog(
-                            latestBot,
-                            token,
-                            "Anti-raid · Expulsión",
-                            "<b>Grupo:</b> ${message.chat.title ?: "grupo"}\n<b>Usuario:</b> $memberName (<code>${member.id}</code>)",
+                        } else {
+                          repository.log(
+                            botId,
+                            LogDirection.ERROR,
+                            "Anti-raid: Error al expulsar",
+                            banRes.exceptionOrNull()?.message ?: "Verifica permisos de administrador.",
+                            "Chat ${message.chat.id} · $memberName",
                           )
                         }
+                        repository.sendModLog(
+                          bot = latestBot,
+                          token = token,
+                          icon = "🚨",
+                          title = if (banRes.isSuccess) "ANTI-RAID · EXPULSIÓN" else "ANTI-RAID · FALLO AL EXPULSAR",
+                          detailHtml =
+                            ModLogFormatter.buildDetail(
+                              chatLabelHtml = ModLogFormatter.formatChat(message.chat),
+                              targetUserHtml = ModLogFormatter.formatUser(member),
+                              moderatorHtml = "Sistema automático (anti-raid)",
+                              reason = "Ingreso durante modo anti-raid activo",
+                              action = if (banRes.isSuccess) "Miembro expulsado automáticamente" else "No se pudo expulsar",
+                              result = banRes.fold(onSuccess = { "OK" }, onFailure = { "Error: ${it.message ?: "sin permisos"}" }),
+                              botUsername = latestBot.username,
+                              hashtags = if (banRes.isSuccess) listOf("antiraid", "kick", "sancion") else listOf("antiraid", "error"),
+                            ),
+                        )
                       }
                     } else if (latestBot.captchaEnabled && isGroup && humanMembers.isNotEmpty()) {
                       for (member in humanMembers) {
@@ -512,6 +596,23 @@ class BotPollingManager(
                           "Captcha verificado",
                           "${callback.from.firstName} completó la verificación.",
                           "Chat $chatId",
+                        )
+                        val chatObj = callback.message?.chat
+                        repository.sendModLog(
+                          bot = latestBot,
+                          token = token,
+                          icon = "✅",
+                          title = "CAPTCHA VERIFICADO",
+                          detailHtml =
+                            ModLogFormatter.buildDetail(
+                              chatLabelHtml = chatObj?.let { ModLogFormatter.formatChat(it) } ?: ModLogFormatter.formatChatById(chatId),
+                              targetUserHtml = ModLogFormatter.formatUser(callback.from),
+                              moderatorHtml = "Verificación captcha",
+                              action = "Usuario habilitado para escribir",
+                              result = "OK",
+                              botUsername = latestBot.username,
+                              hashtags = listOf("captcha", "verificacion"),
+                            ),
                         )
                       }
                       continue
