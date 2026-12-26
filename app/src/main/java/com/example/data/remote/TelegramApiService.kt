@@ -124,6 +124,11 @@ data class TgMessageEntity(
 )
 
 @JsonClass(generateAdapter = true)
+data class TgForwardOrigin(
+  @Json(name = "type") val type: String = "",
+)
+
+@JsonClass(generateAdapter = true)
 data class TgMessage(
   @Json(name = "message_id") val messageId: Long = 0L,
   @Json(name = "from") val from: TgUser? = null,
@@ -133,15 +138,23 @@ data class TgMessage(
   @Json(name = "entities") val entities: List<TgMessageEntity>? = null,
   @Json(name = "caption_entities") val captionEntities: List<TgMessageEntity>? = null,
   @Json(name = "date") val date: Long = 0L,
+  @Json(name = "forward_date") val forwardDate: Long? = null,
+  @Json(name = "forward_origin") val forwardOrigin: TgForwardOrigin? = null,
   @Json(name = "reply_to_message") val replyToMessage: TgMessage? = null,
   @Json(name = "new_chat_members") val newChatMembers: List<TgUser>? = null,
   @Json(name = "left_chat_member") val leftChatMember: TgUser? = null,
   @Json(name = "photo") val photo: List<TgMediaStub>? = null,
   @Json(name = "video") val video: TgMediaStub? = null,
   @Json(name = "animation") val animation: TgMediaStub? = null,
+  @Json(name = "sticker") val sticker: TgMediaStub? = null,
+  @Json(name = "voice") val voice: TgMediaStub? = null,
+  @Json(name = "audio") val audio: TgMediaStub? = null,
 ) {
   val hasMedia: Boolean
     get() = !photo.isNullOrEmpty() || video != null || animation != null
+
+  val isForwarded: Boolean
+    get() = forwardOrigin != null || forwardDate != null
 }
 
 @JsonClass(generateAdapter = true)
@@ -206,6 +219,12 @@ data class TgRestrictChatMemberRequest(
 )
 
 @JsonClass(generateAdapter = true)
+data class TgSetChatPermissionsRequest(
+  @Json(name = "chat_id") val chatId: Long,
+  @Json(name = "permissions") val permissions: TgChatPermissions,
+)
+
+@JsonClass(generateAdapter = true)
 data class TgPinMessageRequest(
   @Json(name = "chat_id") val chatId: Long,
   @Json(name = "message_id") val messageId: Long,
@@ -222,6 +241,15 @@ data class TgUnpinMessageRequest(
 data class TgDeleteMessageRequest(
   @Json(name = "chat_id") val chatId: Long,
   @Json(name = "message_id") val messageId: Long,
+)
+
+@JsonClass(generateAdapter = true)
+data class TgSendPollRequest(
+  @Json(name = "chat_id") val chatId: Long,
+  @Json(name = "question") val question: String,
+  @Json(name = "options") val options: List<String>,
+  @Json(name = "is_anonymous") val isAnonymous: Boolean = true,
+  @Json(name = "allows_multiple_answers") val allowsMultipleAnswers: Boolean = false,
 )
 
 interface TelegramApiService {
@@ -356,6 +384,12 @@ interface TelegramApiService {
     @Body request: TgRestrictChatMemberRequest,
   ): TgResponse<Boolean>
 
+  @POST("/bot{token}/setChatPermissions")
+  suspend fun setChatPermissions(
+    @Path(value = "token", encoded = true) token: String,
+    @Body request: TgSetChatPermissionsRequest,
+  ): TgResponse<Boolean>
+
   @POST("/bot{token}/pinChatMessage")
   suspend fun pinChatMessage(
     @Path(value = "token", encoded = true) token: String,
@@ -373,4 +407,10 @@ interface TelegramApiService {
     @Path(value = "token", encoded = true) token: String,
     @Body request: TgDeleteMessageRequest,
   ): TgResponse<Boolean>
+
+  @POST("/bot{token}/sendPoll")
+  suspend fun sendPoll(
+    @Path(value = "token", encoded = true) token: String,
+    @Body request: TgSendPollRequest,
+  ): TgResponse<TgMessage>
 }

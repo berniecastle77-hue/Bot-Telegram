@@ -23,10 +23,12 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.Send
+import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.DeleteSweep
 import androidx.compose.material.icons.rounded.Forum
 import androidx.compose.material.icons.rounded.History
 import androidx.compose.material.icons.rounded.OpenInNew
+import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material3.AssistChip
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
@@ -47,10 +49,13 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import com.example.domain.GiveawayCodec
 import com.example.data.local.BotLogEntity
 import com.example.data.local.GroupAdminPack
 import com.example.data.local.LogDirection
@@ -80,6 +85,7 @@ fun SimulatorScreen(
   onDismissMessage: (Long) -> Unit,
   onClearSimulator: () -> Unit,
   onClearLogs: () -> Unit,
+  onNotify: (String) -> Unit = {},
   contentPadding: PaddingValues,
 ) {
   val selectedBot = uiState.selectedBot
@@ -169,6 +175,7 @@ fun SimulatorScreen(
       } else {
         LogsPane(
           logs = uiState.selectedLogs,
+          onNotify = onNotify,
           modifier = Modifier.weight(1f),
         )
       }
@@ -436,17 +443,51 @@ private fun ChatSimulatorPane(
 @Composable
 private fun LogsPane(
   logs: List<BotLogEntity>,
+  onNotify: (String) -> Unit,
   modifier: Modifier = Modifier,
 ) {
-  var selectedFilter by remember { mutableStateOf<LogDirection?>(null) }
+  var selectedFilter by remember { mutableStateOf<String>("ALL") }
+  var searchQuery by remember { mutableStateOf("") }
+  val clipboardManager = LocalClipboardManager.current
+
   val filtered =
-    remember(logs, selectedFilter) {
-      if (selectedFilter == null) logs
-      else logs.filter { LogDirection.fromKey(it.direction) == selectedFilter }
+    remember(logs, selectedFilter, searchQuery) {
+      val q = searchQuery.trim().lowercase(Locale.ROOT)
+      logs.filter { log ->
+        val matchesTab =
+          when (selectedFilter) {
+            "ALL" -> true
+            "SANCTIONS" -> {
+              val t = log.title.lowercase(Locale.ROOT)
+              t.contains("anti-") || t.contains("filtro") || t.contains("warn") ||
+                t.contains("ban") || t.contains("expuls") || t.contains("kick") || t.contains("mute")
+            }
+            else -> log.direction.equals(selectedFilter, ignoreCase = true)
+          }
+        val matchesQuery =
+          q.isEmpty() ||
+            log.title.lowercase(Locale.ROOT).contains(q) ||
+            log.detail.lowercase(Locale.ROOT).contains(q) ||
+            log.chatInfo.lowercase(Locale.ROOT).contains(q)
+        matchesTab && matchesQuery
+      }
     }
   val timeFormat = remember { SimpleDateFormat("dd/MM HH:mm:ss", Locale("es", "ES")) }
 
   Column(modifier = modifier.fillMaxWidth()) {
+    OutlinedTextField(
+      value = searchQuery,
+      onValueChange = { searchQuery = it },
+      placeholder = { Text("Buscar por texto, usuario o Chat ID...") },
+      leadingIcon = { Icon(Icons.Rounded.Search, contentDescription = null, modifier = Modifier.size(18.dp)) },
+      singleLine = true,
+      shape = RoundedCornerShape(16.dp),
+      modifier =
+        Modifier.fillMaxWidth()
+          .padding(horizontal = 16.dp, vertical = 4.dp)
+          .testTag("logs_search_input"),
+    )
+
     Row(
       modifier =
         Modifier.fillMaxWidth()
@@ -455,15 +496,21 @@ private fun LogsPane(
       horizontalArrangement = Arrangement.spacedBy(8.dp),
     ) {
       FilterChip(
-        selected = selectedFilter == null,
-        onClick = { selectedFilter = null },
+        selected = selectedFilter == "ALL",
+        onClick = { selectedFilter = "ALL" },
         label = { Text("Todos") },
         modifier = Modifier.height(48.dp),
       )
+      FilterChip(
+        selected = selectedFilter == "SANCTIONS",
+        onClick = { selectedFilter = "SANCTIONS" },
+        label = { Text("Sanciones") },
+        modifier = Modifier.height(48.dp).testTag("logs_filter_sanctions"),
+      )
       LogDirection.entries.forEach { dir ->
         FilterChip(
-          selected = selectedFilter == dir,
-          onClick = { selectedFilter = dir },
+          selected = selectedFilter == dir.name,
+          onClick = { selectedFilter = dir.name },
           label = { Text(dir.label) },
           modifier = Modifier.height(48.dp),
         )
@@ -476,7 +523,7 @@ private fun LogsPane(
         contentAlignment = Alignment.Center,
       ) {
         Text(
-          text = "No hay eventos registrados todavía.",
+          text = if (searchQuery.isNotBlank()) "Sin resultados para «$searchQuery»." else "No hay eventos registrados todavía.",
           style = MaterialTheme.typography.bodyMedium,
           color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
@@ -489,6 +536,7 @@ private fun LogsPane(
       ) {
         items(filtered, key = { it.id }) { log ->
           val dir = LogDirection.fromKey(log.direction)
+          val chatId = GiveawayCodec.extractChatId(log.chatInfo)
           val (badgeBg, badgeFg) =
             when (dir) {
               LogDirection.INCOMING ->
@@ -538,11 +586,35 @@ private fun LogsPane(
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
               )
               if (log.chatInfo.isNotBlank()) {
-                Text(
-                  text = log.chatInfo,
-                  style = MaterialTheme.typography.labelSmall,
-                  color = MaterialTheme.colorScheme.primary,
-                )
+                Row(
+                  modifier = Modifier.fillMaxWidth(),
+                  horizontalArrangement = Arrangement.SpaceBetween,
+                  verticalAlignment = Alignment.CenterVertically,
+                ) {
+                  Text(
+                    text = log.chatInfo,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.weight(1f),
+                  )
+                  if (chatId != null) {
+                    AssistChip(
+                      onClick = {
+                        clipboardManager.setText(AnnotatedString(chatId.toString()))
+                        onNotify("Chat ID $chatId copiado.")
+                      },
+                      leadingIcon = {
+                        Icon(
+                          Icons.Rounded.ContentCopy,
+                          contentDescription = null,
+                          modifier = Modifier.size(14.dp),
+                        )
+                      },
+                      label = { Text("Copiar ID", style = MaterialTheme.typography.labelSmall) },
+                      modifier = Modifier.height(48.dp),
+                    )
+                  }
+                }
               }
             }
           }

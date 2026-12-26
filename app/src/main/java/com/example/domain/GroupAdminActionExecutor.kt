@@ -22,7 +22,10 @@ class GroupAdminActionExecutor(private val repository: BotRepository) {
   private val floodWindows = ConcurrentHashMap<String, ArrayDeque<Long>>()
 
   private val moderationCommands =
-    setOf("ban", "unban", "kick", "mute", "unmute", "warn", "warns", "resetwarns", "pin", "unpin", "del", "miembros", "admins")
+    setOf(
+      "ban", "unban", "kick", "mute", "unmute", "warn", "warns", "resetwarns",
+      "pin", "unpin", "del", "lock", "unlock", "raid", "save", "delnote", "notes", "miembros", "admins",
+    )
 
   /**
    * Automatically detects disallowed links in group/supergroup messages (text or media captions),
@@ -58,7 +61,8 @@ class GroupAdminActionExecutor(private val repository: BotRepository) {
       if (deleteRes.isSuccess) "🗑 <i>Mensaje con enlace eliminado automáticamente.</i>"
       else "⚠️ <i>No pude borrar el mensaje (verifica que el bot tenga permiso de eliminar mensajes).</i>"
 
-    val count = repository.incrementWarn(bot.id, chatId, sender.id, "Envío de enlace")
+    val rawLabel = formatUserLabel(sender.username, sender.firstName)
+    val count = repository.incrementWarn(bot.id, chatId, sender.id, "Envío de enlace", rawLabel)
     val noticeText =
       if (count >= warnLimit) {
         val actionResult = applyThresholdAction(bot.id, token, chatId, sender.id, action)
@@ -88,6 +92,110 @@ class GroupAdminActionExecutor(private val repository: BotRepository) {
     if (sentId != null && bot.autoDeleteWarningSec > 0) {
       onScheduleDelete(chatId, sentId, bot.autoDeleteWarningSec)
     }
+    repository.sendModLog(
+      bot,
+      token,
+      if (count >= warnLimit) "Anti-link · ${action.label}" else "Anti-link · Warn $count/$warnLimit",
+      "<b>Grupo:</b> $groupTitle\n<b>Usuario:</b> $userLabel\n<b>Estado:</b> $count/$warnLimit",
+    )
+    return true
+  }
+
+  /**
+   * Blocks forwarded messages, stickers, GIFs, voice/audio, and banned words when enabled on [bot].
+   * Deletes the offending message, increments persistent warn, and applies the threshold action.
+   */
+  suspend fun tryHandleContentFilter(
+    bot: BotEntity,
+    token: String,
+    message: TgMessage,
+    chatLabel: String,
+    onScheduleDelete: (chatId: Long, messageId: Long, delaySec: Int) -> Unit = { _, _, _ -> },
+  ): Boolean {
+    val isGroup = message.chat.type == "group" || message.chat.type == "supergroup"
+    if (!isGroup) return false
+
+    val sender = message.from ?: return false
+    if (sender.isBot) return false
+
+    val reason = ContentFilter.detectBlockedContent(message, bot) ?: return false
+    val chatId = message.chat.id
+    if (repository.isChatAdmin(token, chatId, sender.id)) return false
+
+    val groupTitle = escapeHtml(message.chat.title ?: "este grupo")
+    val rawLabel = formatUserLabel(sender.username, sender.firstName)
+    val userLabel = escapeHtml(rawLabel)
+    val safeReason = escapeHtml(reason)
+    val warnLimit = bot.antiLinkWarnLimit.coerceIn(2, 5)
+    val action = WarnAction.fromKey(bot.antiLinkAction)
+
+    val deleteRes = repository.deleteMessage(token, chatId, message.messageId)
+    val deleteNote =
+      if (deleteRes.isSuccess) "🗑 <i>Mensaje eliminado automáticamente.</i>"
+      else "⚠️ <i>No pude borrar el mensaje (revisa permisos de eliminar mensajes).</i>"
+
+    val count = repository.incrementWarn(bot.id, chatId, sender.id, reason, rawLabel)
+    val noticeText =
+      if (count >= warnLimit) {
+        val actionResult = applyThresholdAction(bot.id, token, chatId, sender.id, action)
+        "🛡 <b>Contenido Bloqueado · $warnLimit/$warnLimit</b>\n━━━━━━━━━━━━━━━━━━\n" +
+          "$deleteNote\n<blockquote>${buildActionSummary(userLabel, groupTitle, warnLimit, action, actionResult)}</blockquote>"
+      } else {
+        "🛡 <b>Contenido No Permitido</b>\n━━━━━━━━━━━━━━━━━━\n" +
+          "$deleteNote\n" +
+          "<blockquote><b>Usuario:</b> $userLabel\n" +
+          "<b>Advertencias:</b> <code>$count/$warnLimit</code>\n" +
+          "<b>Motivo:</b> $safeReason</blockquote>\n" +
+          "<i>⚠️ Al llegar a $warnLimit/$warnLimit: ${action.label}.</i>"
+      }
+
+    val sentId =
+      sendText(
+        botId = bot.id,
+        token = token,
+        chatId = chatId,
+        text = noticeText,
+        chatLabel = chatLabel,
+        logTitle =
+          if (count >= warnLimit) "Filtro contenido: ${action.label} ($warnLimit/$warnLimit)"
+          else "Filtro contenido: Warn ($count/$warnLimit)",
+        includeCloseButton = true,
+      )
+    if (sentId != null && bot.autoDeleteWarningSec > 0) {
+      onScheduleDelete(chatId, sentId, bot.autoDeleteWarningSec)
+    }
+    repository.sendModLog(
+      bot,
+      token,
+      if (count >= warnLimit) "Filtro · ${action.label}" else "Filtro · Warn $count/$warnLimit",
+      "<b>Grupo:</b> $groupTitle\n<b>Usuario:</b> $userLabel\n<b>Motivo:</b> $safeReason",
+    )
+    return true
+  }
+
+  /**
+   * Resolves #nota shortcuts saved via /save.
+   */
+  suspend fun tryHandleQuickNote(
+    bot: BotEntity,
+    token: String,
+    message: TgMessage,
+    chatLabel: String,
+  ): Boolean {
+    val raw = message.text?.trim().orEmpty()
+    if (!raw.startsWith("#") || raw.length < 2) return false
+    val key = raw.substring(1).substringBefore(' ')
+    val note = repository.getNoteByKey(bot.id, key) ?: return false
+    sendText(
+      botId = bot.id,
+      token = token,
+      chatId = message.chat.id,
+      text = note.content,
+      chatLabel = chatLabel,
+      logTitle = "Nota #${note.noteKey}",
+      replyToId = message.messageId,
+      includeCloseButton = true,
+    )
     return true
   }
 
@@ -143,7 +251,8 @@ class GroupAdminActionExecutor(private val repository: BotRepository) {
       if (deleteRes.isSuccess) "🗑 <i>Mensaje por flood eliminado.</i>"
       else "⚠️ <i>No pude borrar el mensaje (revisa permisos de administrador).</i>"
 
-    val count = repository.incrementWarn(bot.id, chatId, sender.id, "Flood / spam rápido")
+    val rawLabel = formatUserLabel(sender.username, sender.firstName)
+    val count = repository.incrementWarn(bot.id, chatId, sender.id, "Flood / spam rápido", rawLabel)
     val noticeText =
       if (count >= warnLimit) {
         val actionResult = applyThresholdAction(bot.id, token, chatId, sender.id, action)
@@ -173,6 +282,12 @@ class GroupAdminActionExecutor(private val repository: BotRepository) {
     if (sentId != null && bot.autoDeleteWarningSec > 0) {
       onScheduleDelete(chatId, sentId, bot.autoDeleteWarningSec)
     }
+    repository.sendModLog(
+      bot,
+      token,
+      if (count >= warnLimit) "Anti-flood · ${action.label}" else "Anti-flood · Warn $count/$warnLimit",
+      "<b>Grupo:</b> $groupTitle\n<b>Usuario:</b> $userLabel",
+    )
     return true
   }
 
@@ -284,6 +399,18 @@ class GroupAdminActionExecutor(private val repository: BotRepository) {
             onFailure = { err -> "⚠️ No pude obtener los admins: ${escapeHtml(err.message ?: "")}" },
           )
         sendText(bot.id, token, chatId, text, chatLabel, "Comando /admins", message.messageId)
+        return true
+      }
+      "notes" -> {
+        val notes = repository.getNotesForBot(bot.id)
+        val text =
+          if (notes.isEmpty()) {
+            "📝 No hay notas guardadas todavía.\n<i>Los admins pueden guardar una respondiendo a un mensaje con <code>/save nombre</code>.</i>"
+          } else {
+            val list = notes.joinToString("\n") { "• <code>#${escapeHtml(it.noteKey)}</code>" }
+            "📝 <b>Notas guardadas (${notes.size})</b>\n━━━━━━━━━━━━━━━━━━\n$list\n\n<i>Escribe <code>#nombre</code> para verla.</i>"
+          }
+        sendText(bot.id, token, chatId, text, chatLabel, "Comando /notes", message.messageId, includeCloseButton = true)
         return true
       }
     }
@@ -401,7 +528,9 @@ class GroupAdminActionExecutor(private val repository: BotRepository) {
         }
         val reason = args.ifBlank { "Incumplimiento de normas" }
         val safeReason = escapeHtml(reason)
-        val count = repository.incrementWarn(bot.id, chatId, userId, reason)
+        val rawTargetLabel =
+          targetUser?.let { formatUserLabel(it.username, it.firstName) } ?: args.substringBefore(' ').ifBlank { "usuario" }
+        val count = repository.incrementWarn(bot.id, chatId, userId, reason, rawTargetLabel)
         val reply =
           if (count >= warnLimit) {
             val actionResult = applyThresholdAction(bot.id, token, chatId, userId, action)
@@ -472,6 +601,103 @@ class GroupAdminActionExecutor(private val repository: BotRepository) {
         } else {
           sendText(bot.id, token, chatId, "⚠️ No se pudo borrar: ${escapeHtml(delTarget.exceptionOrNull()?.message ?: "")}", chatLabel, "Error /del", message.messageId)
         }
+        return true
+      }
+      "lock" -> {
+        val res = repository.setChatLocked(token, chatId, locked = true)
+        val reply =
+          res.fold(
+            onSuccess = {
+              repository.updateNightModeLastState(bot.id, "LOCKED")
+              "🔒 <b>Chat bloqueado</b>\nSolo los administradores pueden escribir ahora. Usa <code>/unlock</code> para abrirlo."
+            },
+            onFailure = { "⚠️ No se pudo bloquear el chat: ${escapeHtml(it.message ?: "")}" },
+          )
+        sendText(bot.id, token, chatId, reply, chatLabel, "Acción /lock", message.messageId)
+        return true
+      }
+      "unlock" -> {
+        val res = repository.setChatLocked(token, chatId, locked = false)
+        val reply =
+          res.fold(
+            onSuccess = {
+              repository.updateNightModeLastState(bot.id, "UNLOCKED")
+              "🔓 <b>Chat desbloqueado</b>\nTodos los miembros pueden volver a escribir."
+            },
+            onFailure = { "⚠️ No se pudo desbloquear el chat: ${escapeHtml(it.message ?: "")}" },
+          )
+        sendText(bot.id, token, chatId, reply, chatLabel, "Acción /unlock", message.messageId)
+        return true
+      }
+      "raid" -> {
+        val mode = args.lowercase(Locale.ROOT)
+        val nextEnabled =
+          when (mode) {
+            "on", "activar", "1" -> true
+            "off", "desactivar", "0" -> false
+            else -> {
+              val stateText = if (bot.raidModeEnabled) "ACTIVO 🔴" else "apagado"
+              sendText(
+                bot.id,
+                token,
+                chatId,
+                "🛡 Modo anti-raid: <b>$stateText</b>\nUsa <code>/raid on</code> o <code>/raid off</code>.",
+                chatLabel,
+                "Consulta /raid",
+                message.messageId,
+              )
+              return true
+            }
+          }
+        repository.setRaidModeEnabled(bot.id, nextEnabled)
+        val reply =
+          if (nextEnabled) "🚨 <b>Modo anti-raid ACTIVADO</b>\nTodo nuevo miembro será expulsado automáticamente hasta usar <code>/raid off</code>."
+          else "✅ <b>Modo anti-raid desactivado</b>\nEl ingreso al grupo vuelve a la normalidad."
+        sendText(bot.id, token, chatId, reply, chatLabel, "Acción /raid $mode", message.messageId)
+        repository.sendModLog(
+          bot,
+          token,
+          if (nextEnabled) "Anti-raid ACTIVADO" else "Anti-raid desactivado",
+          "<b>Grupo:</b> $groupTitle",
+        )
+        return true
+      }
+      "save" -> {
+        val noteName = args.substringBefore(' ').trim()
+        val inlineBody = args.substringAfter(' ', missingDelimiterValue = "").trim()
+        val content = inlineBody.ifBlank { replied?.text ?: replied?.caption ?: "" }
+        if (noteName.isBlank() || content.isBlank()) {
+          sendText(
+            bot.id,
+            token,
+            chatId,
+            "Usa <code>/save nombre texto</code> o responde a un mensaje con <code>/save nombre</code>.",
+            chatLabel,
+            "Ayuda /save",
+            message.messageId,
+          )
+          return true
+        }
+        val res = repository.saveNote(bot.id, noteName, content)
+        val reply =
+          res.fold(
+            onSuccess = { key -> "✅ Nota <code>#$key</code> guardada. Escribe <code>#$key</code> para mostrarla." },
+            onFailure = { "⚠️ ${escapeHtml(it.message ?: "No se pudo guardar.")}" },
+          )
+        sendText(bot.id, token, chatId, reply, chatLabel, "Acción /save", message.messageId)
+        return true
+      }
+      "delnote" -> {
+        val noteName = args.substringBefore(' ').trim()
+        if (noteName.isBlank()) {
+          sendText(bot.id, token, chatId, "Usa <code>/delnote nombre</code>.", chatLabel, "Ayuda /delnote", message.messageId)
+          return true
+        }
+        val deleted = repository.deleteNoteByKey(bot.id, noteName)
+        val reply =
+          if (deleted) "🗑 Nota <code>#${escapeHtml(noteName.removePrefix("#"))}</code> eliminada."
+          else "No existe ninguna nota llamada <code>#${escapeHtml(noteName.removePrefix("#"))}</code>."
+        sendText(bot.id, token, chatId, reply, chatLabel, "Acción /delnote", message.messageId)
         return true
       }
     }

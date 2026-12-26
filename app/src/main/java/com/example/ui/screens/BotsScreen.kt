@@ -24,17 +24,26 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.AutoAwesome
+import androidx.compose.material.icons.rounded.BarChart
+import androidx.compose.material.icons.rounded.Campaign
 import androidx.compose.material.icons.rounded.Code
 import androidx.compose.material.icons.rounded.DarkMode
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.LightMode
+import androidx.compose.material.icons.rounded.MoreVert
 import androidx.compose.material.icons.rounded.PlayArrow
+import androidx.compose.material.icons.rounded.Poll
+import androidx.compose.material.icons.rounded.Schedule
 import androidx.compose.material.icons.rounded.Shield
 import androidx.compose.material.icons.rounded.SmartToy
+import androidx.compose.material.icons.rounded.StickyNote2
 import androidx.compose.material.icons.rounded.Terminal
+import androidx.compose.material.icons.rounded.WarningAmber
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -43,6 +52,10 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -75,6 +88,12 @@ fun BotsScreen(
   onEditBot: (BotEntity) -> Unit,
   onToggleRunning: (BotEntity) -> Unit,
   onOpenSecurity: (BotEntity) -> Unit,
+  onOpenStats: (BotEntity) -> Unit,
+  onOpenWarns: (BotEntity) -> Unit,
+  onOpenScheduled: (BotEntity) -> Unit,
+  onOpenBroadcast: (BotEntity) -> Unit,
+  onOpenPolls: (BotEntity) -> Unit,
+  onOpenNotes: (BotEntity) -> Unit,
   onOpenJson: (BotEntity) -> Unit,
   onOpenSimulator: (BotEntity) -> Unit,
   onDeleteBot: (BotEntity) -> Unit,
@@ -220,6 +239,7 @@ fun BotsScreen(
         val isLive = uiState.activeBotIds.contains(bot.id)
         val cmdCount = uiState.allCommands.count { it.botId == bot.id }
         val ruleCount = uiState.allAutoReplies.count { it.botId == bot.id }
+        val warnCount = uiState.allWarns.count { it.botId == bot.id }
 
         BotCard(
           bot = bot,
@@ -227,9 +247,16 @@ fun BotsScreen(
           isLive = isLive,
           commandCount = cmdCount,
           ruleCount = ruleCount,
+          warnCount = warnCount,
           onSelect = { onSelectBot(bot.id) },
           onToggleRunning = { onToggleRunning(bot) },
           onOpenSecurity = { onOpenSecurity(bot) },
+          onOpenStats = { onOpenStats(bot) },
+          onOpenWarns = { onOpenWarns(bot) },
+          onOpenScheduled = { onOpenScheduled(bot) },
+          onOpenBroadcast = { onOpenBroadcast(bot) },
+          onOpenPolls = { onOpenPolls(bot) },
+          onOpenNotes = { onOpenNotes(bot) },
           onEdit = { onEditBot(bot) },
           onOpenJson = { onOpenJson(bot) },
           onOpenSimulator = { onOpenSimulator(bot) },
@@ -286,14 +313,22 @@ private fun BotCard(
   isLive: Boolean,
   commandCount: Int,
   ruleCount: Int,
+  warnCount: Int,
   onSelect: () -> Unit,
   onToggleRunning: () -> Unit,
   onOpenSecurity: () -> Unit,
+  onOpenStats: () -> Unit,
+  onOpenWarns: () -> Unit,
+  onOpenScheduled: () -> Unit,
+  onOpenBroadcast: () -> Unit,
+  onOpenPolls: () -> Unit,
+  onOpenNotes: () -> Unit,
   onEdit: () -> Unit,
   onOpenJson: () -> Unit,
   onOpenSimulator: () -> Unit,
   onDelete: () -> Unit,
 ) {
+  var showMoreMenu by remember { mutableStateOf(false) }
   val hasToken = bot.encryptedToken.isNotBlank()
   val borderColor =
     if (isLive) MaterialTheme.colorScheme.secondary.copy(alpha = 0.7f)
@@ -440,6 +475,34 @@ private fun BotCard(
             contentColor = MaterialTheme.colorScheme.onTertiaryContainer,
           )
         }
+        if (bot.blockForwards || bot.blockStickers || bot.blockGifs || bot.blockVoiceAudio || bot.bannedWords.isNotBlank()) {
+          MonoBadge(
+            text = "Filtros",
+            containerColor = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.5f),
+            contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
+          )
+        }
+        if (bot.nightModeEnabled) {
+          MonoBadge(
+            text = "Nocturno",
+            containerColor = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.5f),
+            contentColor = MaterialTheme.colorScheme.onSecondaryContainer,
+          )
+        }
+        if (warnCount > 0) {
+          MonoBadge(
+            text = "$warnCount warns",
+            containerColor = MaterialTheme.colorScheme.errorContainer,
+            contentColor = MaterialTheme.colorScheme.onErrorContainer,
+          )
+        }
+        if (bot.raidModeEnabled) {
+          MonoBadge(
+            text = "RAID ON",
+            containerColor = MaterialTheme.colorScheme.error,
+            contentColor = MaterialTheme.colorScheme.onError,
+          )
+        }
       }
 
       Row(
@@ -447,7 +510,7 @@ private fun BotCard(
         horizontalArrangement = Arrangement.SpaceBetween,
         verticalAlignment = Alignment.CenterVertically,
       ) {
-        Row(horizontalArrangement = Arrangement.spacedBy(2.dp)) {
+        Row(horizontalArrangement = Arrangement.spacedBy(2.dp), verticalAlignment = Alignment.CenterVertically) {
           TextButton(onClick = onOpenSimulator, modifier = Modifier.height(48.dp)) {
             Icon(Icons.Rounded.PlayArrow, contentDescription = null, modifier = Modifier.size(18.dp))
             Spacer(modifier = Modifier.width(4.dp))
@@ -461,34 +524,108 @@ private fun BotCard(
               imageVector = Icons.Rounded.Shield,
               contentDescription = "Seguridad y anti-spam",
               tint =
-                if (bot.antiLinkEnabled || bot.captchaEnabled || bot.antiFloodEnabled)
+                if (bot.antiLinkEnabled || bot.captchaEnabled || bot.antiFloodEnabled || bot.nightModeEnabled)
                   MaterialTheme.colorScheme.primary
                 else MaterialTheme.colorScheme.onSurfaceVariant,
               modifier = Modifier.size(20.dp),
             )
           }
-          IconButton(onClick = onOpenJson) {
+          IconButton(
+            onClick = onOpenStats,
+            modifier = Modifier.testTag("bot_stats_${bot.id}"),
+          ) {
             Icon(
-              imageVector = Icons.Rounded.Code,
-              contentDescription = "Exportar o importar JSON",
-              modifier = Modifier.size(20.dp),
-            )
-          }
-          IconButton(onClick = onEdit) {
-            Icon(
-              imageVector = Icons.Rounded.Edit,
-              contentDescription = "Editar bot",
+              imageVector = Icons.Rounded.BarChart,
+              contentDescription = "Estadísticas del bot",
               modifier = Modifier.size(20.dp),
             )
           }
         }
-        IconButton(onClick = onDelete) {
-          Icon(
-            imageVector = Icons.Rounded.DeleteOutline,
-            contentDescription = "Eliminar bot",
-            tint = MaterialTheme.colorScheme.error,
-            modifier = Modifier.size(20.dp),
-          )
+        Box {
+          IconButton(
+            onClick = { showMoreMenu = true },
+            modifier = Modifier.testTag("bot_more_${bot.id}"),
+          ) {
+            Icon(
+              imageVector = Icons.Rounded.MoreVert,
+              contentDescription = "Más opciones",
+            )
+          }
+          DropdownMenu(
+            expanded = showMoreMenu,
+            onDismissRequest = { showMoreMenu = false },
+          ) {
+            DropdownMenuItem(
+              text = { Text(if (warnCount > 0) "Advertencias ($warnCount)" else "Advertencias") },
+              leadingIcon = { Icon(Icons.Rounded.WarningAmber, contentDescription = null) },
+              onClick = {
+                showMoreMenu = false
+                onOpenWarns()
+              },
+            )
+            DropdownMenuItem(
+              text = { Text("Mensajes programados") },
+              leadingIcon = { Icon(Icons.Rounded.Schedule, contentDescription = null) },
+              onClick = {
+                showMoreMenu = false
+                onOpenScheduled()
+              },
+            )
+            DropdownMenuItem(
+              text = { Text("Enviar anuncio") },
+              leadingIcon = { Icon(Icons.Rounded.Campaign, contentDescription = null) },
+              onClick = {
+                showMoreMenu = false
+                onOpenBroadcast()
+              },
+            )
+            DropdownMenuItem(
+              text = { Text("Encuestas y sorteos") },
+              leadingIcon = { Icon(Icons.Rounded.Poll, contentDescription = null) },
+              onClick = {
+                showMoreMenu = false
+                onOpenPolls()
+              },
+            )
+            DropdownMenuItem(
+              text = { Text("Notas rápidas (#nota)") },
+              leadingIcon = { Icon(Icons.Rounded.StickyNote2, contentDescription = null) },
+              onClick = {
+                showMoreMenu = false
+                onOpenNotes()
+              },
+            )
+            DropdownMenuItem(
+              text = { Text("Respaldo JSON") },
+              leadingIcon = { Icon(Icons.Rounded.Code, contentDescription = null) },
+              onClick = {
+                showMoreMenu = false
+                onOpenJson()
+              },
+            )
+            DropdownMenuItem(
+              text = { Text("Editar bot") },
+              leadingIcon = { Icon(Icons.Rounded.Edit, contentDescription = null) },
+              onClick = {
+                showMoreMenu = false
+                onEdit()
+              },
+            )
+            DropdownMenuItem(
+              text = { Text("Eliminar bot", color = MaterialTheme.colorScheme.error) },
+              leadingIcon = {
+                Icon(
+                  Icons.Rounded.DeleteOutline,
+                  contentDescription = null,
+                  tint = MaterialTheme.colorScheme.error,
+                )
+              },
+              onClick = {
+                showMoreMenu = false
+                onDelete()
+              },
+            )
+          }
         }
       }
     }

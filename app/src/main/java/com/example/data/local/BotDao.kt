@@ -114,9 +114,86 @@ interface BotDao {
   @Query("SELECT * FROM user_warns WHERE botId = :botId AND chatId = :chatId AND userId = :userId")
   suspend fun getUserWarn(botId: Long, chatId: Long, userId: Long): UserWarnEntity?
 
+  @Query("SELECT * FROM user_warns WHERE count > 0 ORDER BY updatedAt DESC")
+  fun observeAllWarns(): Flow<List<UserWarnEntity>>
+
+  @Query("SELECT * FROM user_warns WHERE botId = :botId AND count > 0 ORDER BY updatedAt DESC")
+  fun observeWarnsForBot(botId: Long): Flow<List<UserWarnEntity>>
+
   @Insert(onConflict = OnConflictStrategy.REPLACE)
   suspend fun upsertUserWarn(warn: UserWarnEntity)
 
   @Query("DELETE FROM user_warns WHERE botId = :botId AND chatId = :chatId AND userId = :userId")
   suspend fun deleteUserWarn(botId: Long, chatId: Long, userId: Long)
+
+  @Query("DELETE FROM user_warns WHERE botId = :botId")
+  suspend fun clearWarnsForBot(botId: Long)
+
+  // Night mode & boot auto-start
+  @Query("UPDATE bots SET nightModeLastState = :state WHERE id = :botId")
+  suspend fun updateNightModeLastState(botId: Long, state: String)
+
+  @Query("SELECT * FROM bots WHERE isRunning = 1 AND autoStartOnBoot = 1")
+  suspend fun getAutoStartBots(): List<BotEntity>
+
+  // Scheduled messages
+  @Query("SELECT * FROM scheduled_messages ORDER BY botId ASC, nextRunAt ASC")
+  fun observeAllScheduledMessages(): Flow<List<ScheduledMessageEntity>>
+
+  @Query("SELECT * FROM scheduled_messages WHERE botId = :botId AND isEnabled = 1 AND nextRunAt <= :now ORDER BY nextRunAt ASC")
+  suspend fun getDueScheduledMessages(botId: Long, now: Long): List<ScheduledMessageEntity>
+
+  @Insert(onConflict = OnConflictStrategy.REPLACE)
+  suspend fun insertScheduledMessage(message: ScheduledMessageEntity): Long
+
+  @Update
+  suspend fun updateScheduledMessage(message: ScheduledMessageEntity)
+
+  @Delete
+  suspend fun deleteScheduledMessage(message: ScheduledMessageEntity)
+
+  @Query("UPDATE scheduled_messages SET isEnabled = :enabled WHERE id = :id")
+  suspend fun setScheduledMessageEnabled(id: Long, enabled: Boolean)
+
+  @Query("UPDATE scheduled_messages SET lastSentAt = :sentAt, nextRunAt = :nextRunAt WHERE id = :id")
+  suspend fun markScheduledMessageSent(id: Long, sentAt: Long, nextRunAt: Long)
+
+  // Raid mode
+  @Query("UPDATE bots SET raidModeEnabled = :enabled WHERE id = :botId")
+  suspend fun setRaidModeEnabled(botId: Long, enabled: Boolean)
+
+  // Quick notes (/save, #note)
+  @Query("SELECT * FROM bot_notes ORDER BY botId ASC, noteKey ASC")
+  fun observeAllNotes(): Flow<List<BotNoteEntity>>
+
+  @Query("SELECT * FROM bot_notes WHERE botId = :botId ORDER BY noteKey ASC")
+  suspend fun getNotesForBot(botId: Long): List<BotNoteEntity>
+
+  @Query("SELECT * FROM bot_notes WHERE botId = :botId AND noteKey = :key LIMIT 1")
+  suspend fun getNoteByKey(botId: Long, key: String): BotNoteEntity?
+
+  @Insert(onConflict = OnConflictStrategy.REPLACE)
+  suspend fun upsertNote(note: BotNoteEntity): Long
+
+  @Delete
+  suspend fun deleteNote(note: BotNoteEntity)
+
+  @Query("DELETE FROM bot_notes WHERE botId = :botId AND noteKey = :key")
+  suspend fun deleteNoteByKey(botId: Long, key: String): Int
+
+  // Giveaways
+  @Query("SELECT * FROM giveaways ORDER BY createdAt DESC")
+  fun observeAllGiveaways(): Flow<List<GiveawayEntity>>
+
+  @Query("SELECT * FROM giveaways WHERE id = :id LIMIT 1")
+  suspend fun getGiveawayById(id: Long): GiveawayEntity?
+
+  @Insert(onConflict = OnConflictStrategy.REPLACE)
+  suspend fun insertGiveaway(giveaway: GiveawayEntity): Long
+
+  @Update
+  suspend fun updateGiveaway(giveaway: GiveawayEntity)
+
+  @Delete
+  suspend fun deleteGiveaway(giveaway: GiveawayEntity)
 }

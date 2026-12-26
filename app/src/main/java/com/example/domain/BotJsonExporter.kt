@@ -8,17 +8,44 @@ import com.example.data.local.InlineButtonCodec
 import com.example.data.local.MatchType
 import com.example.data.local.MediaType
 import com.example.data.local.ParseMode
+import com.example.data.local.WarnAction
 import org.json.JSONArray
 import org.json.JSONObject
+
+data class ImportedSecurityConfig(
+  val antiLinkEnabled: Boolean,
+  val antiLinkWarnLimit: Int,
+  val antiLinkAction: String,
+  val allowedDomains: String,
+  val captchaEnabled: Boolean,
+  val antiFloodEnabled: Boolean,
+  val antiFloodLimit: Int,
+  val cleanServiceMessages: Boolean,
+  val autoDeleteWarningSec: Int,
+  val blockForwards: Boolean,
+  val blockStickers: Boolean,
+  val blockGifs: Boolean,
+  val blockVoiceAudio: Boolean,
+  val bannedWords: String,
+  val nightModeEnabled: Boolean,
+  val nightModeStartHour: Int,
+  val nightModeEndHour: Int,
+  val nightModeChatId: String,
+  val autoStartOnBoot: Boolean,
+  val logChannelId: String = "",
+  val raidModeEnabled: Boolean = false,
+)
 
 data class ImportedBotConfig(
   val commands: List<BotCommandEntity>,
   val autoReplies: List<AutoReplyEntity>,
   val fallbackReply: String?,
+  val security: ImportedSecurityConfig? = null,
 )
 
 /**
- * Exports/imports bot commands and auto-reply rules as portable JSON without exposing bot tokens.
+ * Exports/imports bot commands, auto-reply rules, and security settings as portable JSON
+ * without ever exposing bot tokens.
  */
 object BotJsonExporter {
   fun export(
@@ -27,13 +54,39 @@ object BotJsonExporter {
     autoReplies: List<AutoReplyEntity>,
   ): String {
     val root = JSONObject()
-    root.put("schema", "teleforge.bot.v1")
+    root.put("schema", "teleforge.bot.v2")
     root.put("name", bot.name)
     root.put("username", bot.username)
     root.put("description", bot.description)
     root.put("fallbackReply", bot.fallbackReply)
     root.put("fallbackEnabled", bot.fallbackEnabled)
     root.put("defaultParseMode", bot.defaultParseMode)
+
+    val securityObj =
+      JSONObject().apply {
+        put("antiLinkEnabled", bot.antiLinkEnabled)
+        put("antiLinkWarnLimit", bot.antiLinkWarnLimit)
+        put("antiLinkAction", bot.antiLinkAction)
+        put("allowedDomains", bot.allowedDomains)
+        put("captchaEnabled", bot.captchaEnabled)
+        put("antiFloodEnabled", bot.antiFloodEnabled)
+        put("antiFloodLimit", bot.antiFloodLimit)
+        put("cleanServiceMessages", bot.cleanServiceMessages)
+        put("autoDeleteWarningSec", bot.autoDeleteWarningSec)
+        put("blockForwards", bot.blockForwards)
+        put("blockStickers", bot.blockStickers)
+        put("blockGifs", bot.blockGifs)
+        put("blockVoiceAudio", bot.blockVoiceAudio)
+        put("bannedWords", bot.bannedWords)
+        put("nightModeEnabled", bot.nightModeEnabled)
+        put("nightModeStartHour", bot.nightModeStartHour)
+        put("nightModeEndHour", bot.nightModeEndHour)
+        put("nightModeChatId", bot.nightModeChatId)
+        put("autoStartOnBoot", bot.autoStartOnBoot)
+        put("logChannelId", bot.logChannelId)
+        put("raidModeEnabled", bot.raidModeEnabled)
+      }
+    root.put("security", securityObj)
 
     val cmdArray = JSONArray()
     commands.forEach { cmd ->
@@ -78,6 +131,33 @@ object BotJsonExporter {
   fun parse(botId: Long, rawJson: String): Result<ImportedBotConfig> = runCatching {
     val root = JSONObject(rawJson.trim())
     val fallback = root.optString("fallbackReply").takeIf { it.isNotBlank() }
+
+    val security =
+      root.optJSONObject("security")?.let { sec ->
+        ImportedSecurityConfig(
+          antiLinkEnabled = sec.optBoolean("antiLinkEnabled", true),
+          antiLinkWarnLimit = sec.optInt("antiLinkWarnLimit", 3).coerceIn(2, 5),
+          antiLinkAction = WarnAction.fromKey(sec.optString("antiLinkAction")).name,
+          allowedDomains = sec.optString("allowedDomains").trim(),
+          captchaEnabled = sec.optBoolean("captchaEnabled", false),
+          antiFloodEnabled = sec.optBoolean("antiFloodEnabled", false),
+          antiFloodLimit = sec.optInt("antiFloodLimit", 5).coerceIn(3, 15),
+          cleanServiceMessages = sec.optBoolean("cleanServiceMessages", false),
+          autoDeleteWarningSec = sec.optInt("autoDeleteWarningSec", 0).coerceIn(0, 300),
+          blockForwards = sec.optBoolean("blockForwards", false),
+          blockStickers = sec.optBoolean("blockStickers", false),
+          blockGifs = sec.optBoolean("blockGifs", false),
+          blockVoiceAudio = sec.optBoolean("blockVoiceAudio", false),
+          bannedWords = sec.optString("bannedWords").trim(),
+          nightModeEnabled = sec.optBoolean("nightModeEnabled", false),
+          nightModeStartHour = sec.optInt("nightModeStartHour", 23).coerceIn(0, 23),
+          nightModeEndHour = sec.optInt("nightModeEndHour", 7).coerceIn(0, 23),
+          nightModeChatId = sec.optString("nightModeChatId").trim(),
+          autoStartOnBoot = sec.optBoolean("autoStartOnBoot", false),
+          logChannelId = sec.optString("logChannelId").trim(),
+          raidModeEnabled = sec.optBoolean("raidModeEnabled", false),
+        )
+      }
 
     val commands = buildList {
       val arr = root.optJSONArray("commands") ?: JSONArray()
@@ -135,11 +215,16 @@ object BotJsonExporter {
       }
     }
 
-    require(commands.isNotEmpty() || rules.isNotEmpty()) {
-      "El JSON no contiene comandos ni respuestas automáticas válidas."
+    require(commands.isNotEmpty() || rules.isNotEmpty() || security != null) {
+      "El JSON no contiene comandos, reglas ni configuración de seguridad válida."
     }
 
-    ImportedBotConfig(commands = commands, autoReplies = rules, fallbackReply = fallback)
+    ImportedBotConfig(
+      commands = commands,
+      autoReplies = rules,
+      fallbackReply = fallback,
+      security = security,
+    )
   }
 
   fun validateButton(btn: InlineButton): Boolean {

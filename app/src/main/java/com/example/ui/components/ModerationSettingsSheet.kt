@@ -14,9 +14,18 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Block
 import androidx.compose.material.icons.rounded.CleaningServices
+import androidx.compose.material.icons.rounded.ForwardToInbox
+import androidx.compose.material.icons.rounded.Gif
+import androidx.compose.material.icons.rounded.GraphicEq
 import androidx.compose.material.icons.rounded.LinkOff
+import androidx.compose.material.icons.rounded.NightlightRound
+import androidx.compose.material.icons.rounded.Policy
+import androidx.compose.material.icons.rounded.ReceiptLong
+import androidx.compose.material.icons.rounded.RestartAlt
 import androidx.compose.material.icons.rounded.Shield
+import androidx.compose.material.icons.rounded.TagFaces
 import androidx.compose.material.icons.rounded.Timer
 import androidx.compose.material.icons.rounded.VerifiedUser
 import androidx.compose.material.icons.rounded.Waves
@@ -65,6 +74,24 @@ fun ModerationSettingsSheet(
   var antiFloodLimit by remember(bot.id) { mutableIntStateOf(bot.antiFloodLimit.coerceIn(4, 10)) }
   var cleanServiceMessages by remember(bot.id) { mutableStateOf(bot.cleanServiceMessages) }
   var autoDeleteSec by remember(bot.id) { mutableIntStateOf(bot.autoDeleteWarningSec) }
+
+  // Content locks & banned words
+  var blockForwards by remember(bot.id) { mutableStateOf(bot.blockForwards) }
+  var blockStickers by remember(bot.id) { mutableStateOf(bot.blockStickers) }
+  var blockGifs by remember(bot.id) { mutableStateOf(bot.blockGifs) }
+  var blockVoiceAudio by remember(bot.id) { mutableStateOf(bot.blockVoiceAudio) }
+  var bannedWords by remember(bot.id) { mutableStateOf(bot.bannedWords) }
+
+  // Night mode
+  var nightModeEnabled by remember(bot.id) { mutableStateOf(bot.nightModeEnabled) }
+  var nightModeStartHour by remember(bot.id) { mutableIntStateOf(bot.nightModeStartHour.coerceIn(0, 23)) }
+  var nightModeEndHour by remember(bot.id) { mutableIntStateOf(bot.nightModeEndHour.coerceIn(0, 23)) }
+  var nightModeChatId by remember(bot.id) { mutableStateOf(bot.nightModeChatId) }
+
+  // Boot auto-start, log channel & anti-raid
+  var autoStartOnBoot by remember(bot.id) { mutableStateOf(bot.autoStartOnBoot) }
+  var logChannelId by remember(bot.id) { mutableStateOf(bot.logChannelId) }
+  var raidModeEnabled by remember(bot.id) { mutableStateOf(bot.raidModeEnabled) }
 
   ModalBottomSheet(
     onDismissRequest = onDismiss,
@@ -116,22 +143,73 @@ fun ModerationSettingsSheet(
       )
 
       AnimatedVisibility(visible = antiLinkEnabled) {
-        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-          OutlinedTextField(
-            value = allowedDomains,
-            onValueChange = { allowedDomains = it },
-            label = { Text("Dominios permitidos (lista blanca)") },
-            placeholder = { Text("youtube.com, miweb.com") },
-            supportingText = { Text("Separados por coma. Sus subdominios también se permiten.") },
-            singleLine = true,
-            modifier = Modifier.fillMaxWidth().testTag("input_allowed_domains"),
-          )
-        }
+        OutlinedTextField(
+          value = allowedDomains,
+          onValueChange = { allowedDomains = it },
+          label = { Text("Dominios permitidos (lista blanca)") },
+          placeholder = { Text("youtube.com, miweb.com") },
+          supportingText = { Text("Separados por coma. Sus subdominios también se permiten.") },
+          singleLine = true,
+          modifier = Modifier.fillMaxWidth().testTag("input_allowed_domains"),
+        )
       }
 
       HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
 
-      // Warn limit & action (shared for anti-link, anti-flood & /warn)
+      // Content locks & banned words
+      Text(
+        text = "Bloqueo de contenido y palabras",
+        style = MaterialTheme.typography.titleSmall,
+        fontWeight = FontWeight.SemiBold,
+        color = MaterialTheme.colorScheme.onSurface,
+      )
+      SettingSwitchRow(
+        icon = Icons.Rounded.ForwardToInbox,
+        title = "Bloquear reenviados",
+        subtitle = "Elimina mensajes reenviados desde otros chats o canales.",
+        checked = blockForwards,
+        onCheckedChange = { blockForwards = it },
+        testTag = "switch_block_forwards",
+      )
+      SettingSwitchRow(
+        icon = Icons.Rounded.TagFaces,
+        title = "Bloquear stickers",
+        subtitle = "Impide que los miembros envíen stickers en el grupo.",
+        checked = blockStickers,
+        onCheckedChange = { blockStickers = it },
+        testTag = "switch_block_stickers",
+      )
+      SettingSwitchRow(
+        icon = Icons.Rounded.Gif,
+        title = "Bloquear GIFs",
+        subtitle = "Elimina animaciones GIF de usuarios no administradores.",
+        checked = blockGifs,
+        onCheckedChange = { blockGifs = it },
+        testTag = "switch_block_gifs",
+      )
+      SettingSwitchRow(
+        icon = Icons.Rounded.GraphicEq,
+        title = "Bloquear audios y notas de voz",
+        subtitle = "Mantiene el grupo solo en texto/media visual.",
+        checked = blockVoiceAudio,
+        onCheckedChange = { blockVoiceAudio = it },
+        testTag = "switch_block_audio",
+      )
+      OutlinedTextField(
+        value = bannedWords,
+        onValueChange = { bannedWords = it },
+        label = { Text("Palabras prohibidas") },
+        placeholder = { Text("estafa, spam, promo") },
+        leadingIcon = { Icon(Icons.Rounded.Block, contentDescription = null) },
+        supportingText = { Text("Separadas por coma. Se borran y suman 1 advertencia.") },
+        singleLine = false,
+        maxLines = 3,
+        modifier = Modifier.fillMaxWidth().testTag("input_banned_words"),
+      )
+
+      HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+
+      // Warn limit & action
       Text(
         text = "Límite de advertencias persistentes",
         style = MaterialTheme.typography.titleSmall,
@@ -174,7 +252,7 @@ fun ModerationSettingsSheet(
 
       HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
 
-      // Captcha
+      // Captcha, anti-flood, service messages
       SettingSwitchRow(
         icon = Icons.Rounded.VerifiedUser,
         title = "Captcha para nuevos miembros",
@@ -184,7 +262,6 @@ fun ModerationSettingsSheet(
         testTag = "switch_captcha",
       )
 
-      // Anti-flood
       SettingSwitchRow(
         icon = Icons.Rounded.Waves,
         title = "Anti-flood",
@@ -209,7 +286,6 @@ fun ModerationSettingsSheet(
         }
       }
 
-      // Clean service messages
       SettingSwitchRow(
         icon = Icons.Rounded.CleaningServices,
         title = "Limpiar avisos del sistema",
@@ -219,7 +295,62 @@ fun ModerationSettingsSheet(
         testTag = "switch_clean_service",
       )
 
-      // Auto-delete warning notices
+      // Night mode
+      HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+      SettingSwitchRow(
+        icon = Icons.Rounded.NightlightRound,
+        title = "Modo nocturno automático",
+        subtitle = "Cierra el chat en el horario indicado (también puedes usar /lock y /unlock).",
+        checked = nightModeEnabled,
+        onCheckedChange = { nightModeEnabled = it },
+        testTag = "switch_night_mode",
+      )
+      AnimatedVisibility(visible = nightModeEnabled) {
+        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+          OutlinedTextField(
+            value = nightModeChatId,
+            onValueChange = { nightModeChatId = it },
+            label = { Text("Chat ID(s) del grupo") },
+            placeholder = { Text("-1001234567890") },
+            supportingText = { Text("Uno o varios IDs separados por coma.") },
+            singleLine = true,
+            modifier = Modifier.fillMaxWidth().testTag("input_night_chat_id"),
+          )
+          Text(
+            text = "Hora de cierre (solo admins escriben)",
+            style = MaterialTheme.typography.labelLarge,
+            color = MaterialTheme.colorScheme.onSurface,
+          )
+          FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            listOf(21, 22, 23, 0).forEach { h ->
+              FilterChip(
+                selected = nightModeStartHour == h,
+                onClick = { nightModeStartHour = h },
+                label = { Text("${h}:00") },
+                modifier = Modifier.height(48.dp),
+              )
+            }
+          }
+          Text(
+            text = "Hora de apertura",
+            style = MaterialTheme.typography.labelLarge,
+            color = MaterialTheme.colorScheme.onSurface,
+          )
+          FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            listOf(6, 7, 8, 9).forEach { h ->
+              FilterChip(
+                selected = nightModeEndHour == h,
+                onClick = { nightModeEndHour = h },
+                label = { Text("${h}:00") },
+                modifier = Modifier.height(48.dp),
+              )
+            }
+          }
+        }
+      }
+
+      // Auto-delete warnings & boot auto-start
+      HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
       Row(
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(10.dp),
@@ -247,8 +378,7 @@ fun ModerationSettingsSheet(
         horizontalArrangement = Arrangement.spacedBy(8.dp),
         verticalArrangement = Arrangement.spacedBy(4.dp),
       ) {
-        val options = listOf(0 to "No", 15 to "15 s", 30 to "30 s", 60 to "60 s")
-        options.forEach { (sec, label) ->
+        listOf(0 to "No", 15 to "15 s", 30 to "30 s", 60 to "60 s").forEach { (sec, label) ->
           FilterChip(
             selected = autoDeleteSec == sec,
             onClick = { autoDeleteSec = sec },
@@ -257,6 +387,37 @@ fun ModerationSettingsSheet(
           )
         }
       }
+
+      SettingSwitchRow(
+        icon = Icons.Rounded.RestartAlt,
+        title = "Auto-iniciar al encender el teléfono",
+        subtitle = "Intenta reactivar este bot si estaba en vivo antes de reiniciar.",
+        checked = autoStartOnBoot,
+        onCheckedChange = { autoStartOnBoot = it },
+        testTag = "switch_autostart_boot",
+      )
+
+      HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+
+      SettingSwitchRow(
+        icon = Icons.Rounded.Policy,
+        title = "Modo anti-raid (pánico)",
+        subtitle = "Expulsa automáticamente a quien entre hasta desactivarlo (o con /raid off).",
+        checked = raidModeEnabled,
+        onCheckedChange = { raidModeEnabled = it },
+        testTag = "switch_raid_mode",
+      )
+
+      OutlinedTextField(
+        value = logChannelId,
+        onValueChange = { logChannelId = it },
+        label = { Text("Canal / grupo privado de logs (Chat ID)") },
+        placeholder = { Text("-1009876543210") },
+        leadingIcon = { Icon(Icons.Rounded.ReceiptLong, contentDescription = null) },
+        supportingText = { Text("Opcional. El bot enviará allí cada warn, ban, expulsión o enlace borrado.") },
+        singleLine = true,
+        modifier = Modifier.fillMaxWidth().testTag("input_log_channel_id"),
+      )
 
       Spacer(modifier = Modifier.height(4.dp))
 
@@ -280,6 +441,21 @@ fun ModerationSettingsSheet(
                 antiFloodLimit = antiFloodLimit,
                 cleanServiceMessages = cleanServiceMessages,
                 autoDeleteWarningSec = autoDeleteSec,
+                blockForwards = blockForwards,
+                blockStickers = blockStickers,
+                blockGifs = blockGifs,
+                blockVoiceAudio = blockVoiceAudio,
+                bannedWords = bannedWords.trim(),
+                nightModeEnabled = nightModeEnabled,
+                nightModeStartHour = nightModeStartHour,
+                nightModeEndHour = nightModeEndHour,
+                nightModeChatId = nightModeChatId.trim(),
+                nightModeLastState =
+                  if (nightModeEnabled != bot.nightModeEnabled || nightModeChatId.trim() != bot.nightModeChatId) ""
+                  else bot.nightModeLastState,
+                autoStartOnBoot = autoStartOnBoot,
+                logChannelId = logChannelId.trim(),
+                raidModeEnabled = raidModeEnabled,
               )
             )
           },

@@ -7,10 +7,14 @@ import com.example.data.local.AutoReplyEntity
 import com.example.data.local.BotCommandEntity
 import com.example.data.local.BotEntity
 import com.example.data.local.BotLogEntity
+import com.example.data.local.BotNoteEntity
+import com.example.data.local.GiveawayEntity
 import com.example.data.local.InlineButton
 import com.example.data.local.GroupAdminPack
 import com.example.data.local.MediaType
 import com.example.data.local.ParseMode
+import com.example.data.local.ScheduledMessageEntity
+import com.example.data.local.UserWarnEntity
 import com.example.data.local.WarnAction
 import com.example.data.remote.TgUser
 import com.example.data.repository.BotRepository
@@ -18,6 +22,8 @@ import com.example.data.security.TokenCipher
 import com.example.domain.BotJsonExporter
 import com.example.domain.BotPollingManager
 import com.example.domain.BotReplyEngine
+import com.example.domain.ContentFilter
+import com.example.domain.GiveawayCodec
 import com.example.domain.IncomingContext
 import com.example.domain.LinkDetector
 import java.text.SimpleDateFormat
@@ -52,6 +58,10 @@ data class MainUiState(
   val allCommands: List<BotCommandEntity> = emptyList(),
   val allAutoReplies: List<AutoReplyEntity> = emptyList(),
   val allLogs: List<BotLogEntity> = emptyList(),
+  val allWarns: List<UserWarnEntity> = emptyList(),
+  val allScheduledMessages: List<ScheduledMessageEntity> = emptyList(),
+  val allNotes: List<BotNoteEntity> = emptyList(),
+  val allGiveaways: List<GiveawayEntity> = emptyList(),
   val activeBotIds: Set<Long> = emptySet(),
   val isSyncingCommands: Boolean = false,
   val isVerifyingToken: Boolean = false,
@@ -108,12 +118,23 @@ class BotViewModel(
   private val simWarnsByBot = mutableMapOf<Long, Int>()
   private var nextSimId = 1L
 
+  private val extraDataFlow =
+    combine(
+      repository.allWarnsFlow,
+      repository.allScheduledMessagesFlow,
+      repository.allNotesFlow,
+      repository.allGiveawaysFlow,
+    ) { warns, scheduled, notes, giveaways ->
+      ExtraUiData(warns, scheduled, notes, giveaways)
+    }
+
   val uiState: StateFlow<MainUiState> =
     combine(
         repository.botsFlow,
         repository.allCommandsFlow,
         repository.allAutoRepliesFlow,
         repository.allLogsFlow,
+        extraDataFlow,
         pollingManager.activeBotIds,
         transient,
       ) { args ->
@@ -125,9 +146,10 @@ class BotViewModel(
         val replies = args[2] as List<AutoReplyEntity>
         @Suppress("UNCHECKED_CAST")
         val logs = args[3] as List<BotLogEntity>
+        val extra = args[4] as ExtraUiData
         @Suppress("UNCHECKED_CAST")
-        val activeIds = args[4] as Set<Long>
-        val local = args[5] as LocalTransientState
+        val activeIds = args[5] as Set<Long>
+        val local = args[6] as LocalTransientState
 
         val resolvedSelected =
           if (local.selectedBotId != null && bots.any { it.id == local.selectedBotId }) {
@@ -142,6 +164,10 @@ class BotViewModel(
           allCommands = commands,
           allAutoReplies = replies,
           allLogs = logs,
+          allWarns = extra.warns,
+          allScheduledMessages = extra.scheduled,
+          allNotes = extra.notes,
+          allGiveaways = extra.giveaways,
           activeBotIds = activeIds,
           isSyncingCommands = local.isSyncingCommands,
           isVerifyingToken = local.isVerifyingToken,
@@ -155,6 +181,13 @@ class BotViewModel(
         started = SharingStarted.WhileSubscribed(5000),
         initialValue = MainUiState(),
       )
+
+  private data class ExtraUiData(
+    val warns: List<UserWarnEntity>,
+    val scheduled: List<ScheduledMessageEntity>,
+    val notes: List<BotNoteEntity>,
+    val giveaways: List<GiveawayEntity>,
+  )
 
   fun toggleTheme() {
     _darkTheme.value = !_darkTheme.value
@@ -303,6 +336,138 @@ class BotViewModel(
       repository.updateBotModeration(updated)
       _messages.tryEmit("Configuración de seguridad guardada para «${updated.name}».")
       onSuccess()
+    }
+  }
+
+  fun pardonWarn(warn: UserWarnEntity) {
+    viewModelScope.launch {
+      repository.resetWarn(warn.botId, warn.chatId, warn.userId)
+      _messages.tryEmit("Advertencias reiniciadas para ${warn.displayName.ifBlank { "ID ${warn.userId}" }}.")
+    }
+  }
+
+  fun clearAllWarns(botId: Long) {
+    viewModelScope.launch {
+      repository.clearAllWarns(botId)
+      _messages.tryEmit("Se limpiaron todas las advertencias de este bot.")
+    }
+  }
+
+  fun saveScheduledMessage(existing: ScheduledMessageEntity?, message: ScheduledMessageEntity) {
+    viewModelScope.launch {
+      repository.saveScheduledMessage(existing, message).fold(
+        onSuccess = {
+          _messages.tryEmit(if (existing == null) "Mensaje programado." else "Programación actualizada.")
+        },
+        onFailure = { err ->
+          _messages.tryEmit(err.message ?: "No se pudo programar el mensaje.")
+        },
+      )
+    }
+  }
+
+  fun toggleScheduledMessage(message: ScheduledMessageEntity) {
+    viewModelScope.launch {
+      repository.toggleScheduledMessage(message.id, !message.isEnabled)
+    }
+  }
+
+  fun deleteScheduledMessage(message: ScheduledMessageEntity) {
+    viewModelScope.launch {
+      repository.deleteScheduledMessage(message)
+      _messages.tryEmit("Anuncio «${message.title}» eliminado.")
+    }
+  }
+
+  fun sendScheduledNow(bot: BotEntity, message: ScheduledMessageEntity) {
+    viewModelScope.launch {
+      repository.sendScheduledMessageNow(bot, message).fold(
+        onSuccess = { _messages.tryEmit("Anuncio «${message.title}» enviado al chat ${message.chatId}.") },
+        onFailure = { err -> _messages.tryEmit(err.message ?: "No se pudo enviar el anuncio.") },
+      )
+    }
+  }
+
+  fun knownChatIdsFor(botId: Long): List<Long> =
+    uiState.value.allLogs
+      .filter { it.botId == botId }
+      .mapNotNull { GiveawayCodec.extractChatId(it.chatInfo) }
+      .distinct()
+
+  fun saveNote(botId: Long, key: String, content: String) {
+    viewModelScope.launch {
+      repository.saveNote(botId, key, content).fold(
+        onSuccess = { savedKey -> _messages.tryEmit("Nota #$savedKey guardada.") },
+        onFailure = { err -> _messages.tryEmit(err.message ?: "No se pudo guardar la nota.") },
+      )
+    }
+  }
+
+  fun deleteNote(note: BotNoteEntity) {
+    viewModelScope.launch {
+      repository.deleteNote(note)
+      _messages.tryEmit("Nota #${note.noteKey} eliminada.")
+    }
+  }
+
+  fun sendPoll(
+    bot: BotEntity,
+    chatId: Long,
+    question: String,
+    options: List<String>,
+    anonymous: Boolean,
+    multiple: Boolean,
+  ) {
+    viewModelScope.launch {
+      repository.sendPoll(bot, chatId, question, options, anonymous, multiple).fold(
+        onSuccess = { _messages.tryEmit("Encuesta enviada al chat $chatId.") },
+        onFailure = { err -> _messages.tryEmit(err.message ?: "No se pudo enviar la encuesta.") },
+      )
+    }
+  }
+
+  fun createGiveaway(bot: BotEntity, chatId: Long, prize: String) {
+    viewModelScope.launch {
+      repository.createGiveaway(bot, chatId, prize).fold(
+        onSuccess = { _messages.tryEmit("Sorteo lanzado en el chat $chatId.") },
+        onFailure = { err -> _messages.tryEmit(err.message ?: "No se pudo crear el sorteo.") },
+      )
+    }
+  }
+
+  fun pickGiveawayWinner(bot: BotEntity, giveaway: GiveawayEntity) {
+    viewModelScope.launch {
+      repository.pickGiveawayWinner(bot, giveaway).fold(
+        onSuccess = { winner -> _messages.tryEmit("Ganador/a seleccionado/a: $winner") },
+        onFailure = { err -> _messages.tryEmit(err.message ?: "No se pudo elegir ganador.") },
+      )
+    }
+  }
+
+  fun deleteGiveaway(giveaway: GiveawayEntity) {
+    viewModelScope.launch {
+      repository.deleteGiveaway(giveaway)
+      _messages.tryEmit("Sorteo eliminado.")
+    }
+  }
+
+  fun sendBroadcast(
+    bot: BotEntity,
+    chatIds: List<Long>,
+    htmlText: String,
+    includeCloseButton: Boolean,
+    onDone: () -> Unit,
+  ) {
+    viewModelScope.launch {
+      repository.sendBroadcast(bot, chatIds, htmlText, includeCloseButton).fold(
+        onSuccess = { (sent, total) ->
+          _messages.tryEmit("Anuncio enviado a $sent de $total chats.")
+          onDone()
+        },
+        onFailure = { err ->
+          _messages.tryEmit(err.message ?: "No se pudo enviar el anuncio.")
+        },
+      )
     }
   }
 
@@ -499,6 +664,45 @@ class BotViewModel(
       return
     }
 
+    // Mirror banned word filter in simulator
+    val bannedWord = ContentFilter.findBannedWord(text, bot.bannedWords)
+    if (bannedWord != null) {
+      val warnLimit = bot.antiLinkWarnLimit.coerceIn(2, 5)
+      val action = WarnAction.fromKey(bot.antiLinkAction)
+      val safeUser = displayUserName.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
+      val safeWord = bannedWord.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
+      val count = (simWarnsByBot[bot.id] ?: 0) + 1
+      simWarnsByBot[bot.id] = count
+      val noticeText =
+        if (count >= warnLimit) {
+          simWarnsByBot.remove(bot.id)
+          "🛡 <b>Contenido Bloqueado · $warnLimit/$warnLimit</b>\n━━━━━━━━━━━━━━━━━━\n" +
+            "🗑 <i>Mensaje con palabra prohibida eliminado (simulación).</i>\n" +
+            "<blockquote><b>$safeUser</b> alcanzó el límite: <b>${action.label}</b>.</blockquote>"
+        } else {
+          "🛡 <b>Palabra Prohibida</b>\n━━━━━━━━━━━━━━━━━━\n" +
+            "🗑 <i>Mensaje eliminado (simulación).</i>\n" +
+            "<blockquote><b>Usuario:</b> $safeUser\n" +
+            "<b>Advertencias:</b> <code>$count/$warnLimit</code>\n" +
+            "<b>Motivo:</b> «$safeWord»</blockquote>\n" +
+            "<i>⚠️ Al llegar a $warnLimit/$warnLimit: ${action.label}.</i>"
+        }
+      val warningBubble =
+        SimMessage(
+          id = nextSimId++,
+          isFromUser = false,
+          text = noticeText,
+          timestampLabel = timeStr,
+          matchedBy = "Filtro palabras · Warn ($count/$warnLimit)",
+          parseMode = ParseMode.HTML,
+          buttons = listOf(GroupAdminPack.CLOSE_BUTTON),
+        )
+      val currentMap = _simMessagesByBot.value.toMutableMap()
+      currentMap[bot.id] = currentMap[bot.id].orEmpty() + warningBubble
+      _simMessagesByBot.value = currentMap
+      return
+    }
+
     if (text.startsWith("/resetwarns", ignoreCase = true)) {
       simWarnsByBot.remove(bot.id)
     }
@@ -641,7 +845,7 @@ class BotViewModel(
     viewModelScope.launch {
       repository.importJsonConfig(botId, rawJson).fold(
         onSuccess = { (cmds, rules) ->
-          _messages.tryEmit("Importados $cmds comandos y $rules respuestas automáticas.")
+          _messages.tryEmit("Importación completada: $cmds comandos, $rules reglas y ajustes aplicados.")
           onSuccess()
         },
         onFailure = { err ->

@@ -6,13 +6,17 @@ import com.example.data.local.BotCommandEntity
 import com.example.data.local.BotDao
 import com.example.data.local.BotEntity
 import com.example.data.local.BotLogEntity
+import com.example.data.local.BotNoteEntity
+import com.example.data.local.GiveawayEntity
 import com.example.data.local.GroupAdminPack
+import com.example.data.local.InlineButton
 import com.example.data.local.InlineButtonCodec
 import com.example.data.local.LogDirection
 import com.example.data.local.MatchType
 import com.example.data.local.MediaStorage
 import com.example.data.local.MediaType
 import com.example.data.local.ParseMode
+import com.example.data.local.ScheduledMessageEntity
 import com.example.data.local.UserWarnEntity
 import com.example.data.local.WarnAction
 import com.example.data.remote.TelegramApiService
@@ -28,7 +32,9 @@ import com.example.data.remote.TgRestrictChatMemberRequest
 import com.example.data.remote.TgSendAnimationRequest
 import com.example.data.remote.TgSendMessageRequest
 import com.example.data.remote.TgSendPhotoRequest
+import com.example.data.remote.TgSendPollRequest
 import com.example.data.remote.TgSendVideoRequest
+import com.example.data.remote.TgSetChatPermissionsRequest
 import com.example.data.remote.TgSetCommandsRequest
 import com.example.data.remote.TgUnbanChatMemberRequest
 import com.example.data.remote.TgUnpinMessageRequest
@@ -37,6 +43,8 @@ import com.example.data.remote.TgUser
 import com.example.data.security.TokenCipher
 import com.example.domain.BotJsonExporter
 import com.example.domain.BotReplyEngine
+import com.example.domain.GiveawayCodec
+import com.example.domain.GiveawayParticipant
 import com.example.domain.MatchSource
 import com.example.domain.ReplyMatch
 import com.squareup.moshi.Moshi
@@ -59,6 +67,10 @@ class BotRepository(
   val allCommandsFlow: Flow<List<BotCommandEntity>> = dao.observeAllCommands()
   val allAutoRepliesFlow: Flow<List<AutoReplyEntity>> = dao.observeAllAutoReplies()
   val allLogsFlow: Flow<List<BotLogEntity>> = dao.observeAllLogs()
+  val allWarnsFlow: Flow<List<UserWarnEntity>> = dao.observeAllWarns()
+  val allScheduledMessagesFlow: Flow<List<ScheduledMessageEntity>> = dao.observeAllScheduledMessages()
+  val allNotesFlow: Flow<List<BotNoteEntity>> = dao.observeAllNotes()
+  val allGiveawaysFlow: Flow<List<GiveawayEntity>> = dao.observeAllGiveaways()
 
   fun decryptToken(bot: BotEntity): String = TokenCipher.decrypt(bot.encryptedToken)
 
@@ -304,9 +316,15 @@ class BotRepository(
   suspend fun getWarnCount(botId: Long, chatId: Long, userId: Long): Int =
     dao.getUserWarn(botId, chatId, userId)?.count ?: 0
 
-  suspend fun incrementWarn(botId: Long, chatId: Long, userId: Long, reason: String): Int {
-    val current = dao.getUserWarn(botId, chatId, userId)?.count ?: 0
-    val next = current + 1
+  suspend fun incrementWarn(
+    botId: Long,
+    chatId: Long,
+    userId: Long,
+    reason: String,
+    displayName: String = "",
+  ): Int {
+    val existing = dao.getUserWarn(botId, chatId, userId)
+    val next = (existing?.count ?: 0) + 1
     if (dao.getBotById(botId) != null) {
       try {
         dao.upsertUserWarn(
@@ -316,6 +334,7 @@ class BotRepository(
             userId = userId,
             count = next,
             lastReason = reason.take(180),
+            displayName = displayName.ifBlank { existing?.displayName.orEmpty() }.take(80),
             updatedAt = System.currentTimeMillis(),
           )
         )
@@ -328,6 +347,318 @@ class BotRepository(
 
   suspend fun resetWarn(botId: Long, chatId: Long, userId: Long) {
     dao.deleteUserWarn(botId, chatId, userId)
+  }
+
+  suspend fun clearAllWarns(botId: Long) {
+    dao.clearWarnsForBot(botId)
+    log(botId, LogDirection.SYSTEM, "Advertencias limpiadas", "Se reiniciaron todas las advertencias activas desde la app.")
+  }
+
+  suspend fun updateNightModeLastState(botId: Long, state: String) {
+    dao.updateNightModeLastState(botId, state)
+  }
+
+  suspend fun getAutoStartBots(): List<BotEntity> = dao.getAutoStartBots()
+
+  // Scheduled messages
+  suspend fun getDueScheduledMessages(botId: Long, now: Long): List<ScheduledMessageEntity> =
+    dao.getDueScheduledMessages(botId, now)
+
+  suspend fun saveScheduledMessage(
+    existing: ScheduledMessageEntity?,
+    message: ScheduledMessageEntity,
+  ): Result<Long> = runCatching {
+    require(message.title.isNotBlank()) { "Asigna un título al mensaje programado." }
+    require(message.messageText.isNotBlank()) { "Escribe el texto del mensaje." }
+    require(message.chatId != 0L) { "Introduce un Chat ID válido (ej. -1001234567890)." }
+    val safeInterval = message.intervalHours.coerceIn(1, 168)
+    val nextRun =
+      if (existing != null && existing.intervalHours == safeInterval) existing.nextRunAt
+      else System.currentTimeMillis() + safeInterval * 3_600_000L
+    val normalized =
+      message.copy(
+        title = message.title.trim(),
+        messageText = message.messageText.trim(),
+        intervalHours = safeInterval,
+        nextRunAt = nextRun,
+      )
+    if (existing == null) dao.insertScheduledMessage(normalized)
+    else {
+      dao.updateScheduledMessage(normalized.copy(id = existing.id))
+      existing.id
+    }
+  }
+
+  suspend fun toggleScheduledMessage(id: Long, enabled: Boolean) =
+    dao.setScheduledMessageEnabled(id, enabled)
+
+  suspend fun deleteScheduledMessage(message: ScheduledMessageEntity) =
+    dao.deleteScheduledMessage(message)
+
+  suspend fun markScheduledMessageSent(message: ScheduledMessageEntity, now: Long) {
+    val nextRun = now + message.intervalHours.coerceIn(1, 168) * 3_600_000L
+    dao.markScheduledMessageSent(message.id, now, nextRun)
+  }
+
+  suspend fun sendScheduledMessageNow(bot: BotEntity, message: ScheduledMessageEntity): Result<Unit> {
+    val token = decryptToken(bot)
+    if (token.isBlank()) {
+      return Result.failure(IllegalStateException("Agrega un token válido antes de enviar el mensaje."))
+    }
+    val match =
+      ReplyMatch(
+        text = message.messageText,
+        parseMode = ParseMode.fromKey(message.parseMode),
+        buttons = InlineButtonCodec.decode(message.buttonsJson),
+        source = MatchSource.Fallback,
+        sourceLabel = "Programado: ${message.title}",
+      )
+    return sendReply(token, message.chatId, match).map {
+      markScheduledMessageSent(message, System.currentTimeMillis())
+      log(
+        bot.id,
+        LogDirection.OUTGOING,
+        "Programado → ${message.title}",
+        message.messageText,
+        "Chat ${message.chatId}",
+      )
+    }
+  }
+
+  suspend fun setRaidModeEnabled(botId: Long, enabled: Boolean) {
+    dao.setRaidModeEnabled(botId, enabled)
+  }
+
+  /**
+   * Forwards a compact moderation log card to the bot's configured private admin log channel (if set).
+   */
+  suspend fun sendModLog(bot: BotEntity, token: String, title: String, detailHtml: String) {
+    val logChatId = bot.logChannelId.trim().toLongOrNull() ?: return
+    val text = "📋 <b>$title</b>\n━━━━━━━━━━━━━━━━━━\n$detailHtml"
+    val match =
+      ReplyMatch(
+        text = text,
+        parseMode = ParseMode.HTML,
+        buttons = emptyList(),
+        source = MatchSource.Fallback,
+        sourceLabel = "Log channel",
+      )
+    runCatching { sendReply(token, logChatId, match) }
+  }
+
+  // Quick notes (/save, #note)
+  suspend fun getNotesForBot(botId: Long): List<BotNoteEntity> = dao.getNotesForBot(botId)
+
+  suspend fun getNoteByKey(botId: Long, rawKey: String): BotNoteEntity? {
+    val key = GiveawayCodec.normalizeNoteKey(rawKey)
+    if (key.isEmpty()) return null
+    return dao.getNoteByKey(botId, key)
+  }
+
+  suspend fun saveNote(botId: Long, rawKey: String, content: String): Result<String> = runCatching {
+    val key = GiveawayCodec.normalizeNoteKey(rawKey)
+    require(key.isNotEmpty()) { "Nombre de nota inválido." }
+    require(content.isNotBlank()) { "El contenido de la nota no puede estar vacío." }
+    dao.upsertNote(
+      BotNoteEntity(
+        botId = botId,
+        noteKey = key,
+        content = content.trim().take(3000),
+        parseMode = ParseMode.HTML.name,
+        updatedAt = System.currentTimeMillis(),
+      )
+    )
+    key
+  }
+
+  suspend fun deleteNote(note: BotNoteEntity) = dao.deleteNote(note)
+
+  suspend fun deleteNoteByKey(botId: Long, rawKey: String): Boolean {
+    val key = GiveawayCodec.normalizeNoteKey(rawKey)
+    if (key.isEmpty()) return false
+    return dao.deleteNoteByKey(botId, key) > 0
+  }
+
+  // Polls
+  suspend fun sendPoll(
+    bot: BotEntity,
+    chatId: Long,
+    question: String,
+    options: List<String>,
+    isAnonymous: Boolean,
+    allowsMultipleAnswers: Boolean,
+  ): Result<Unit> {
+    val token = decryptToken(bot)
+    if (token.isBlank()) {
+      return Result.failure(IllegalStateException("Agrega un token válido antes de enviar encuestas."))
+    }
+    val cleanOptions = options.map { it.trim() }.filter { it.isNotEmpty() }.take(10)
+    if (question.isBlank() || cleanOptions.size < 2) {
+      return Result.failure(IllegalArgumentException("Escribe una pregunta y al menos 2 opciones."))
+    }
+    return safeTgCall(token) {
+      val resp =
+        api.sendPoll(
+          token,
+          TgSendPollRequest(
+            chatId = chatId,
+            question = question.trim().take(300),
+            options = cleanOptions.map { it.take(100) },
+            isAnonymous = isAnonymous,
+            allowsMultipleAnswers = allowsMultipleAnswers,
+          ),
+        )
+      if (!resp.ok) throw IllegalStateException(resp.description ?: "Telegram no pudo crear la encuesta.")
+      log(bot.id, LogDirection.OUTGOING, "Encuesta enviada", question.trim(), "Chat $chatId")
+    }
+  }
+
+  // Giveaways
+  suspend fun createGiveaway(bot: BotEntity, chatId: Long, prize: String): Result<Long> {
+    val token = decryptToken(bot)
+    if (token.isBlank()) {
+      return Result.failure(IllegalStateException("Agrega un token válido antes de lanzar un sorteo."))
+    }
+    val cleanPrize = prize.trim()
+    if (cleanPrize.isEmpty()) {
+      return Result.failure(IllegalArgumentException("Indica el premio del sorteo."))
+    }
+    val giveawayId =
+      dao.insertGiveaway(
+        GiveawayEntity(
+          botId = bot.id,
+          chatId = chatId,
+          prize = cleanPrize,
+        )
+      )
+    val safePrize = cleanPrize.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
+    val match =
+      ReplyMatch(
+        text =
+          "🎉 <b>¡Sorteo Activo!</b>\n━━━━━━━━━━━━━━━━━━\n" +
+            "<blockquote><b>Premio:</b> $safePrize\n<b>Participantes:</b> <code>0</code></blockquote>\n" +
+            "<i>Pulsa el botón para entrar en el sorteo.</i>",
+        parseMode = ParseMode.HTML,
+        buttons =
+          listOf(
+            InlineButton(
+              text = "🎉 Participar (0)",
+              callbackData = "${JOIN_GIVEAWAY_PREFIX}$giveawayId",
+            )
+          ),
+        source = MatchSource.Fallback,
+        sourceLabel = "Sorteo creado",
+      )
+    val sentRes = sendReply(token, chatId, match)
+    return sentRes.fold(
+      onSuccess = { msgId ->
+        val created = dao.getGiveawayById(giveawayId)
+        if (created != null && msgId != null) {
+          dao.updateGiveaway(created.copy(messageId = msgId))
+        }
+        log(bot.id, LogDirection.OUTGOING, "Sorteo iniciado", cleanPrize, "Chat $chatId")
+        Result.success(giveawayId)
+      },
+      onFailure = { err ->
+        dao.getGiveawayById(giveawayId)?.let { dao.deleteGiveaway(it) }
+        Result.failure(err)
+      },
+    )
+  }
+
+  /**
+   * Adds a user to an active giveaway. Returns Pair(addedNew, totalParticipants).
+   */
+  suspend fun joinGiveaway(giveawayId: Long, userId: Long, label: String): Pair<Boolean, Int>? {
+    val g = dao.getGiveawayById(giveawayId) ?: return null
+    if (!g.isActive) return false to GiveawayCodec.decode(g.participantsJson).size
+    val current = GiveawayCodec.decode(g.participantsJson).toMutableList()
+    if (current.any { it.userId == userId }) {
+      return false to current.size
+    }
+    current.add(GiveawayParticipant(userId, label))
+    dao.updateGiveaway(g.copy(participantsJson = GiveawayCodec.encode(current)))
+    return true to current.size
+  }
+
+  suspend fun getGiveawayById(id: Long): GiveawayEntity? = dao.getGiveawayById(id)
+
+  suspend fun pickGiveawayWinner(bot: BotEntity, giveaway: GiveawayEntity): Result<String> {
+    val participants = GiveawayCodec.decode(giveaway.participantsJson)
+    if (participants.isEmpty()) {
+      return Result.failure(IllegalStateException("Todavía no hay participantes inscritos en este sorteo."))
+    }
+    val winner = participants.random()
+    val updated = giveaway.copy(isActive = false, winnerLabel = winner.label)
+    dao.updateGiveaway(updated)
+
+    val token = decryptToken(bot)
+    if (token.isNotBlank()) {
+      val safePrize = giveaway.prize.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
+      val safeWinner = winner.label.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
+      val match =
+        ReplyMatch(
+          text =
+            "🏆 <b>¡Sorteo Finalizado!</b>\n━━━━━━━━━━━━━━━━━━\n" +
+              "<blockquote><b>Premio:</b> $safePrize\n" +
+              "<b>Participantes:</b> <code>${participants.size}</code>\n" +
+              "<b>Ganador/a:</b> <b>$safeWinner</b></blockquote>",
+          parseMode = ParseMode.HTML,
+          buttons = listOf(GroupAdminPack.CLOSE_BUTTON),
+          source = MatchSource.Fallback,
+          sourceLabel = "Ganador de sorteo",
+        )
+      if (giveaway.messageId > 0L) {
+        editReply(token, giveaway.chatId, giveaway.messageId, match).onFailure {
+          sendReply(token, giveaway.chatId, match)
+        }
+      } else {
+        sendReply(token, giveaway.chatId, match)
+      }
+      log(bot.id, LogDirection.OUTGOING, "Sorteo finalizado", "Ganador/a: ${winner.label} (${giveaway.prize})", "Chat ${giveaway.chatId}")
+    }
+    return Result.success(winner.label)
+  }
+
+  suspend fun deleteGiveaway(giveaway: GiveawayEntity) = dao.deleteGiveaway(giveaway)
+
+  // Broadcast
+  suspend fun sendBroadcast(
+    bot: BotEntity,
+    chatIds: List<Long>,
+    htmlText: String,
+    includeCloseButton: Boolean,
+  ): Result<Pair<Int, Int>> {
+    val token = decryptToken(bot)
+    if (token.isBlank()) {
+      return Result.failure(IllegalStateException("Agrega un token válido antes de enviar anuncios."))
+    }
+    if (chatIds.isEmpty()) {
+      return Result.failure(IllegalArgumentException("Selecciona o introduce al menos un Chat ID."))
+    }
+    if (htmlText.isBlank()) {
+      return Result.failure(IllegalArgumentException("Escribe el mensaje del anuncio."))
+    }
+    val match =
+      ReplyMatch(
+        text = htmlText.trim(),
+        parseMode = ParseMode.HTML,
+        buttons = if (includeCloseButton) listOf(GroupAdminPack.CLOSE_BUTTON) else emptyList(),
+        source = MatchSource.Fallback,
+        sourceLabel = "Broadcast",
+      )
+    var sent = 0
+    chatIds.forEach { targetId ->
+      val res = sendReply(token, targetId, match)
+      if (res.isSuccess) sent++
+    }
+    log(
+      bot.id,
+      if (sent > 0) LogDirection.OUTGOING else LogDirection.ERROR,
+      "Anuncio masivo ($sent/${chatIds.size})",
+      htmlText.trim().take(200),
+    )
+    return Result.success(sent to chatIds.size)
   }
 
   suspend fun saveCommand(existing: BotCommandEntity?, command: BotCommandEntity): Result<Unit> =
@@ -813,6 +1144,19 @@ class BotRepository(
       if (!resp.ok) throw IllegalStateException(resp.description ?: "No se pudo modificar permisos.")
     }
 
+  suspend fun setChatLocked(token: String, chatId: Long, locked: Boolean): Result<Unit> =
+    safeTgCall(token) {
+      val resp =
+        api.setChatPermissions(
+          token,
+          TgSetChatPermissionsRequest(
+            chatId = chatId,
+            permissions = TgChatPermissions(canSendMessages = !locked),
+          ),
+        )
+      if (!resp.ok) throw IllegalStateException(resp.description ?: "No se pudieron cambiar permisos del grupo.")
+    }
+
   suspend fun pinChatMessage(token: String, chatId: Long, messageId: Long): Result<Unit> =
     safeTgCall(token) {
       val resp = api.pinChatMessage(token, TgPinMessageRequest(chatId = chatId, messageId = messageId))
@@ -865,11 +1209,42 @@ class BotRepository(
       }
     }
     parsed.autoReplies.forEach { dao.insertAutoReply(it) }
+    parsed.security?.let { sec ->
+      val currentBot = dao.getBotById(botId)
+      if (currentBot != null) {
+        dao.updateBot(
+          currentBot.copy(
+            antiLinkEnabled = sec.antiLinkEnabled,
+            antiLinkWarnLimit = sec.antiLinkWarnLimit,
+            antiLinkAction = sec.antiLinkAction,
+            allowedDomains = sec.allowedDomains,
+            captchaEnabled = sec.captchaEnabled,
+            antiFloodEnabled = sec.antiFloodEnabled,
+            antiFloodLimit = sec.antiFloodLimit,
+            cleanServiceMessages = sec.cleanServiceMessages,
+            autoDeleteWarningSec = sec.autoDeleteWarningSec,
+            blockForwards = sec.blockForwards,
+            blockStickers = sec.blockStickers,
+            blockGifs = sec.blockGifs,
+            blockVoiceAudio = sec.blockVoiceAudio,
+            bannedWords = sec.bannedWords,
+            nightModeEnabled = sec.nightModeEnabled,
+            nightModeStartHour = sec.nightModeStartHour,
+            nightModeEndHour = sec.nightModeEndHour,
+            nightModeChatId = sec.nightModeChatId,
+            autoStartOnBoot = sec.autoStartOnBoot,
+            logChannelId = sec.logChannelId,
+            raidModeEnabled = sec.raidModeEnabled,
+          )
+        )
+      }
+    }
+    val securityNote = if (parsed.security != null) " + ajustes de seguridad" else ""
     log(
       botId,
       LogDirection.SYSTEM,
       "Configuración importada",
-      "Se añadieron $cmdCount comandos y ${parsed.autoReplies.size} reglas automáticas.",
+      "Se añadieron $cmdCount comandos y ${parsed.autoReplies.size} reglas automáticas$securityNote.",
     )
     cmdCount to parsed.autoReplies.size
   }
@@ -907,4 +1282,8 @@ class BotRepository(
       429 -> "Límite de peticiones de Telegram alcanzado (HTTP 429). Reintenta en unos segundos."
       else -> "Error HTTP $code de la API de Telegram."
     }
+
+  companion object {
+    const val JOIN_GIVEAWAY_PREFIX = "tf_join_giveaway:"
+  }
 }

@@ -1,9 +1,11 @@
 package com.example.domain
 
 import com.example.data.local.GroupAdminPack
+import com.example.data.local.InlineButtonCodec
 import com.example.data.local.LogDirection
 import com.example.data.local.ParseMode
 import com.example.data.repository.BotRepository
+import java.util.Calendar
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -77,6 +79,105 @@ class BotPollingManager(
         // Ensure webhook is cleared so getUpdates receives messages.
         repository.deleteWebhookForPolling(botId, token)
 
+        // Lightweight background loop for scheduled announcements & automatic night mode
+        val schedulerJob =
+          scope.launch {
+            while (isActive) {
+              runCatching {
+                val currentBot = repository.getBot(botId) ?: return@runCatching
+                val now = System.currentTimeMillis()
+                // 1) Due scheduled announcements
+                val dueList = repository.getDueScheduledMessages(botId, now)
+                for (scheduled in dueList) {
+                  val match =
+                    ReplyMatch(
+                      text = scheduled.messageText,
+                      parseMode = ParseMode.fromKey(scheduled.parseMode),
+                      buttons = InlineButtonCodec.decode(scheduled.buttonsJson),
+                      source = MatchSource.Fallback,
+                      sourceLabel = "Programado: ${scheduled.title}",
+                    )
+                  repository.sendReply(token, scheduled.chatId, match).fold(
+                    onSuccess = {
+                      repository.markScheduledMessageSent(scheduled, now)
+                      repository.log(
+                        botId,
+                        LogDirection.OUTGOING,
+                        "Programado → ${scheduled.title}",
+                        scheduled.messageText,
+                        "Chat ${scheduled.chatId}",
+                      )
+                    },
+                    onFailure = { err ->
+                      // Retry next cycle by pushing slightly forward on failure
+                      repository.markScheduledMessageSent(scheduled, now)
+                      repository.log(
+                        botId,
+                        LogDirection.ERROR,
+                        "Error programado: ${scheduled.title}",
+                        err.message ?: "No se pudo enviar el anuncio.",
+                        "Chat ${scheduled.chatId}",
+                      )
+                    },
+                  )
+                }
+
+                // 2) Automatic night mode (/lock /unlock)
+                if (currentBot.nightModeEnabled && currentBot.nightModeChatId.isNotBlank()) {
+                  val chatIds = ContentFilter.parseChatIds(currentBot.nightModeChatId)
+                  val hour = Calendar.getInstance().get(Calendar.HOUR_OF_DAY)
+                  val shouldLock =
+                    ContentFilter.isNightModeActive(
+                      currentHour = hour,
+                      startHour = currentBot.nightModeStartHour,
+                      endHour = currentBot.nightModeEndHour,
+                    )
+                  val desiredState = if (shouldLock) "LOCKED" else "UNLOCKED"
+                  if (chatIds.isNotEmpty() && desiredState != currentBot.nightModeLastState) {
+                    var anySuccess = false
+                    chatIds.forEach { targetChatId ->
+                      val res = repository.setChatLocked(token, targetChatId, locked = shouldLock)
+                      if (res.isSuccess) {
+                        anySuccess = true
+                        val notice =
+                          if (shouldLock) "🌙 <b>Modo nocturno activado</b>\nEl chat queda cerrado hasta las ${currentBot.nightModeEndHour}:00."
+                          else "☀️ <b>Modo nocturno finalizado</b>\nTodos los miembros pueden escribir nuevamente."
+                        val noticeMatch =
+                          ReplyMatch(
+                            text = notice,
+                            parseMode = ParseMode.HTML,
+                            buttons = emptyList(),
+                            source = MatchSource.Fallback,
+                            sourceLabel = "Modo nocturno",
+                          )
+                        repository.sendReply(token, targetChatId, noticeMatch)
+                        repository.log(
+                          botId,
+                          LogDirection.SYSTEM,
+                          if (shouldLock) "Modo nocturno: bloqueado" else "Modo nocturno: abierto",
+                          "Chat $targetChatId actualizado automáticamente.",
+                          "Chat $targetChatId",
+                        )
+                      } else {
+                        repository.log(
+                          botId,
+                          LogDirection.ERROR,
+                          "Error modo nocturno",
+                          res.exceptionOrNull()?.message ?: "No se pudieron cambiar permisos.",
+                          "Chat $targetChatId",
+                        )
+                      }
+                    }
+                    if (anySuccess) {
+                      repository.updateNightModeLastState(botId, desiredState)
+                    }
+                  }
+                }
+              }
+              delay(60_000L)
+            }
+          }
+
         var offset: Long? = if (bot.lastUpdateId > 0) bot.lastUpdateId + 1 else null
         var backoffMs = 1500L
 
@@ -102,7 +203,28 @@ class BotPollingManager(
                       repository.deleteMessage(token, message.chat.id, message.messageId)
                     }
                     val humanMembers = newMembers.filter { !it.isBot }
-                    if (latestBot.captchaEnabled && isGroup && humanMembers.isNotEmpty()) {
+                    if (latestBot.raidModeEnabled && isGroup && humanMembers.isNotEmpty()) {
+                      for (member in humanMembers) {
+                        val memberName = member.firstName.ifBlank { "Usuario" }
+                        val banRes = repository.banChatMember(token, message.chat.id, member.id)
+                        if (banRes.isSuccess) {
+                          repository.unbanChatMember(token, message.chat.id, member.id)
+                          repository.log(
+                            botId,
+                            LogDirection.OUTGOING,
+                            "Anti-raid: Expulsión",
+                            "$memberName expulsado por modo anti-raid.",
+                            "Chat ${message.chat.id} · $memberName",
+                          )
+                          repository.sendModLog(
+                            latestBot,
+                            token,
+                            "Anti-raid · Expulsión",
+                            "<b>Grupo:</b> ${message.chat.title ?: "grupo"}\n<b>Usuario:</b> $memberName (<code>${member.id}</code>)",
+                          )
+                        }
+                      }
+                    } else if (latestBot.captchaEnabled && isGroup && humanMembers.isNotEmpty()) {
                       for (member in humanMembers) {
                         val memberName = member.firstName.ifBlank { "nuevo miembro" }
                         val chatLabel = "Chat ${message.chat.id} · $memberName"
@@ -210,6 +332,13 @@ class BotPollingManager(
                     }
                   }
 
+                  // Content locks (forwards, stickers, GIFs, audio/voice) & banned words
+                  if (message != null && message.newChatMembers.isNullOrEmpty() && message.leftChatMember == null) {
+                    if (groupAdminExecutor.tryHandleContentFilter(latestBot, token, message, messageChatLabel, onDelete)) {
+                      continue
+                    }
+                  }
+
                   // Anti-flood guard for rapid consecutive messages in groups
                   if (message != null && message.newChatMembers.isNullOrEmpty() && message.leftChatMember == null) {
                     if (groupAdminExecutor.tryHandleAntiFlood(latestBot, token, message, messageChatLabel, onDelete)) {
@@ -244,6 +373,11 @@ class BotPollingManager(
                         onScheduleDelete = onDelete,
                       )
                     if (handledModeration) {
+                      continue
+                    }
+
+                    // Resolve #nota quick replies saved via /save
+                    if (groupAdminExecutor.tryHandleQuickNote(latestBot, token, message, messageChatLabel)) {
                       continue
                     }
 
@@ -298,6 +432,52 @@ class BotPollingManager(
                     val dataText = callback.data.orEmpty()
                     val chatId = callback.message?.chat?.id
                     val messageId = callback.message?.messageId
+
+                    // Handle interactive giveaway participation
+                    if (dataText.startsWith(BotRepository.JOIN_GIVEAWAY_PREFIX)) {
+                      val giveawayId = dataText.removePrefix(BotRepository.JOIN_GIVEAWAY_PREFIX).toLongOrNull()
+                      if (giveawayId != null) {
+                        val label =
+                          callback.from.username?.let { "@$it" }
+                            ?: callback.from.firstName.ifBlank { "Usuario" }
+                        val result = repository.joinGiveaway(giveawayId, callback.from.id, label)
+                        if (result == null) {
+                          repository.answerCallback(token, callback.id, "Este sorteo ya no está disponible.")
+                        } else {
+                          val (added, total) = result
+                          repository.answerCallback(
+                            token,
+                            callback.id,
+                            if (added) "¡Participando! Total: $total" else "Ya estás inscrito/a en el sorteo.",
+                          )
+                          if (added && chatId != null && messageId != null) {
+                            val giveaway = repository.getGiveawayById(giveawayId)
+                            if (giveaway != null && giveaway.isActive) {
+                              val safePrize = giveaway.prize.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
+                              val updatedMatch =
+                                ReplyMatch(
+                                  text =
+                                    "🎉 <b>¡Sorteo Activo!</b>\n━━━━━━━━━━━━━━━━━━\n" +
+                                      "<blockquote><b>Premio:</b> $safePrize\n<b>Participantes:</b> <code>$total</code></blockquote>\n" +
+                                      "<i>Pulsa el botón para entrar en el sorteo.</i>",
+                                  parseMode = ParseMode.HTML,
+                                  buttons =
+                                    listOf(
+                                      com.example.data.local.InlineButton(
+                                        text = "🎉 Participar ($total)",
+                                        callbackData = "${BotRepository.JOIN_GIVEAWAY_PREFIX}$giveawayId",
+                                      )
+                                    ),
+                                  source = MatchSource.Fallback,
+                                  sourceLabel = "Sorteo actualizado",
+                                )
+                              repository.editReply(token, chatId, messageId, updatedMatch)
+                            }
+                          }
+                        }
+                      }
+                      continue
+                    }
 
                     // Handle captcha verification tap (restricted strictly to the joining user)
                     if (dataText.startsWith(GroupAdminActionExecutor.CAPTCHA_VERIFY_PREFIX)) {
@@ -450,6 +630,7 @@ class BotPollingManager(
         } catch (ce: CancellationException) {
           throw ce
         } finally {
+          schedulerJob.cancel()
           updateActiveIds { it - botId }
           jobs.remove(botId)
         }

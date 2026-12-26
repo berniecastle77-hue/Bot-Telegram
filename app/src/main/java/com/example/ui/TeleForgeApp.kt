@@ -59,10 +59,16 @@ import com.example.data.local.BotEntity
 import com.example.data.local.ParseMode
 import com.example.ui.components.AutoReplyEditorSheet
 import com.example.ui.components.BotEditorSheet
+import com.example.ui.components.BotNotesSheet
+import com.example.ui.components.BotStatsSheet
+import com.example.ui.components.BroadcastSheet
 import com.example.ui.components.CommandEditorSheet
 import com.example.ui.components.ConfirmDeleteDialog
+import com.example.ui.components.GiveawaysAndPollsSheet
 import com.example.ui.components.JsonTransferDialog
 import com.example.ui.components.ModerationSettingsSheet
+import com.example.ui.components.ScheduledMessagesSheet
+import com.example.ui.components.WarnsListSheet
 import com.example.ui.screens.AutoRepliesScreen
 import com.example.ui.screens.BotsScreen
 import com.example.ui.screens.CommandsScreen
@@ -105,6 +111,12 @@ fun TeleForgeApp(
   val context = LocalContext.current
   var jsonBot by remember { mutableStateOf<BotEntity?>(null) }
   var securityBot by remember { mutableStateOf<BotEntity?>(null) }
+  var statsBot by remember { mutableStateOf<BotEntity?>(null) }
+  var warnsBot by remember { mutableStateOf<BotEntity?>(null) }
+  var scheduledBot by remember { mutableStateOf<BotEntity?>(null) }
+  var broadcastBot by remember { mutableStateOf<BotEntity?>(null) }
+  var pollsBot by remember { mutableStateOf<BotEntity?>(null) }
+  var notesBot by remember { mutableStateOf<BotEntity?>(null) }
   var pendingStartBot by remember { mutableStateOf<BotEntity?>(null) }
   var botToDelete by remember { mutableStateOf<BotEntity?>(null) }
   var commandToDelete by remember { mutableStateOf<BotCommandEntity?>(null) }
@@ -284,6 +296,12 @@ fun TeleForgeApp(
                 },
                 onToggleRunning = handleToggleRunning,
                 onOpenSecurity = { securityBot = it },
+                onOpenStats = { statsBot = it },
+                onOpenWarns = { warnsBot = it },
+                onOpenScheduled = { scheduledBot = it },
+                onOpenBroadcast = { broadcastBot = it },
+                onOpenPolls = { pollsBot = it },
+                onOpenNotes = { notesBot = it },
                 onOpenJson = { jsonBot = it },
                 onOpenSimulator = { bot ->
                   viewModel.selectBot(bot.id)
@@ -342,6 +360,7 @@ fun TeleForgeApp(
                 onDismissMessage = { viewModel.dismissSimMessage(it) },
                 onClearSimulator = { viewModel.clearSimulatorChat() },
                 onClearLogs = { viewModel.clearLogs() },
+                onNotify = { msg -> scope.launch { snackbarHostState.showSnackbar(msg) } },
                 contentPadding = innerPadding,
               )
           }
@@ -449,6 +468,78 @@ fun TeleForgeApp(
         viewModel.updateBotModeration(updated) { securityBot = null }
       },
       onDismiss = { securityBot = null },
+    )
+  }
+
+  statsBot?.let { bot ->
+    BotStatsSheet(
+      bot = bot,
+      commands = uiState.allCommands.filter { it.botId == bot.id },
+      logs = uiState.allLogs.filter { it.botId == bot.id },
+      warns = uiState.allWarns.filter { it.botId == bot.id },
+      onDismiss = { statsBot = null },
+    )
+  }
+
+  warnsBot?.let { bot ->
+    WarnsListSheet(
+      bot = bot,
+      warns = uiState.allWarns.filter { it.botId == bot.id },
+      onPardonWarn = { viewModel.pardonWarn(it) },
+      onClearAll = { viewModel.clearAllWarns(bot.id) },
+      onDismiss = { warnsBot = null },
+    )
+  }
+
+  scheduledBot?.let { bot ->
+    ScheduledMessagesSheet(
+      bot = bot,
+      messages = uiState.allScheduledMessages.filter { it.botId == bot.id },
+      onSave = { existing, msg -> viewModel.saveScheduledMessage(existing, msg) },
+      onToggle = { viewModel.toggleScheduledMessage(it) },
+      onSendNow = { viewModel.sendScheduledNow(bot, it) },
+      onDelete = { viewModel.deleteScheduledMessage(it) },
+      onDismiss = { scheduledBot = null },
+    )
+  }
+
+  broadcastBot?.let { bot ->
+    val known = remember(bot.id, uiState.allLogs) { viewModel.knownChatIdsFor(bot.id) }
+    BroadcastSheet(
+      bot = bot,
+      knownChatIds = known,
+      onSend = { ids, text, includeClose ->
+        viewModel.sendBroadcast(bot, ids, text, includeClose) { broadcastBot = null }
+      },
+      onDismiss = { broadcastBot = null },
+    )
+  }
+
+  pollsBot?.let { bot ->
+    val known = remember(bot.id, uiState.allLogs) { viewModel.knownChatIdsFor(bot.id) }
+    GiveawaysAndPollsSheet(
+      bot = bot,
+      knownChatIds = known,
+      giveaways = uiState.allGiveaways.filter { it.botId == bot.id },
+      onSendPoll = { chatId, q, opts, anon, multi ->
+        viewModel.sendPoll(bot, chatId, q, opts, anon, multi)
+      },
+      onCreateGiveaway = { chatId, prize ->
+        viewModel.createGiveaway(bot, chatId, prize)
+      },
+      onPickWinner = { viewModel.pickGiveawayWinner(bot, it) },
+      onDeleteGiveaway = { viewModel.deleteGiveaway(it) },
+      onDismiss = { pollsBot = null },
+    )
+  }
+
+  notesBot?.let { bot ->
+    BotNotesSheet(
+      bot = bot,
+      notes = uiState.allNotes.filter { it.botId == bot.id },
+      onSaveNote = { key, content -> viewModel.saveNote(bot.id, key, content) },
+      onDeleteNote = { viewModel.deleteNote(it) },
+      onDismiss = { notesBot = null },
     )
   }
 

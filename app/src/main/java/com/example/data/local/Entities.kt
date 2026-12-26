@@ -139,6 +139,19 @@ data class BotEntity(
   val antiFloodLimit: Int = 5,
   val cleanServiceMessages: Boolean = false,
   val autoDeleteWarningSec: Int = 0,
+  val blockForwards: Boolean = false,
+  val blockStickers: Boolean = false,
+  val blockGifs: Boolean = false,
+  val blockVoiceAudio: Boolean = false,
+  val bannedWords: String = "",
+  val nightModeEnabled: Boolean = false,
+  val nightModeStartHour: Int = 23,
+  val nightModeEndHour: Int = 7,
+  val nightModeChatId: String = "",
+  val nightModeLastState: String = "",
+  val autoStartOnBoot: Boolean = false,
+  val logChannelId: String = "",
+  val raidModeEnabled: Boolean = false,
   val createdAt: Long = System.currentTimeMillis(),
 )
 
@@ -249,5 +262,80 @@ data class UserWarnEntity(
   val userId: Long,
   val count: Int = 0,
   val lastReason: String = "",
+  val displayName: String = "",
   val updatedAt: Long = System.currentTimeMillis(),
+)
+
+@Entity(
+  tableName = "scheduled_messages",
+  foreignKeys =
+    [
+      ForeignKey(
+        entity = BotEntity::class,
+        parentColumns = ["id"],
+        childColumns = ["botId"],
+        onDelete = ForeignKey.CASCADE,
+      )
+    ],
+  indices = [Index("botId"), Index("nextRunAt")],
+)
+data class ScheduledMessageEntity(
+  @PrimaryKey(autoGenerate = true) val id: Long = 0,
+  val botId: Long,
+  val title: String,
+  val chatId: Long,
+  val messageText: String,
+  val parseMode: String = ParseMode.HTML.name,
+  val buttonsJson: String = "[]",
+  val intervalHours: Int = 12,
+  val nextRunAt: Long = System.currentTimeMillis(),
+  val lastSentAt: Long? = null,
+  val isEnabled: Boolean = true,
+)
+
+@Entity(
+  tableName = "bot_notes",
+  foreignKeys =
+    [
+      ForeignKey(
+        entity = BotEntity::class,
+        parentColumns = ["id"],
+        childColumns = ["botId"],
+        onDelete = ForeignKey.CASCADE,
+      )
+    ],
+  indices = [Index("botId"), Index(value = ["botId", "noteKey"], unique = true)],
+)
+data class BotNoteEntity(
+  @PrimaryKey(autoGenerate = true) val id: Long = 0,
+  val botId: Long,
+  val noteKey: String,
+  val content: String,
+  val parseMode: String = ParseMode.HTML.name,
+  val updatedAt: Long = System.currentTimeMillis(),
+)
+
+@Entity(
+  tableName = "giveaways",
+  foreignKeys =
+    [
+      ForeignKey(
+        entity = BotEntity::class,
+        parentColumns = ["id"],
+        childColumns = ["botId"],
+        onDelete = ForeignKey.CASCADE,
+      )
+    ],
+  indices = [Index("botId")],
+)
+data class GiveawayEntity(
+  @PrimaryKey(autoGenerate = true) val id: Long = 0,
+  val botId: Long,
+  val chatId: Long,
+  val messageId: Long = 0L,
+  val prize: String,
+  val participantsJson: String = "[]",
+  val isActive: Boolean = true,
+  val winnerLabel: String = "",
+  val createdAt: Long = System.currentTimeMillis(),
 )
