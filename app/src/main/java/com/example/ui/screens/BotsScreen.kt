@@ -30,6 +30,7 @@ import androidx.compose.material.icons.rounded.Code
 import androidx.compose.material.icons.rounded.DarkMode
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Edit
+import androidx.compose.material.icons.rounded.GppBad
 import androidx.compose.material.icons.rounded.LightMode
 import androidx.compose.material.icons.rounded.MoreVert
 import androidx.compose.material.icons.rounded.PlayArrow
@@ -90,6 +91,7 @@ fun BotsScreen(
   onOpenSecurity: (BotEntity) -> Unit,
   onOpenStats: (BotEntity) -> Unit,
   onOpenWarns: (BotEntity) -> Unit,
+  onOpenGlobalBans: () -> Unit = {},
   onOpenScheduled: (BotEntity) -> Unit,
   onOpenBroadcast: (BotEntity) -> Unit,
   onOpenPolls: (BotEntity) -> Unit,
@@ -248,11 +250,13 @@ fun BotsScreen(
           commandCount = cmdCount,
           ruleCount = ruleCount,
           warnCount = warnCount,
+          globalBanCount = uiState.allGlobalBans.size,
           onSelect = { onSelectBot(bot.id) },
           onToggleRunning = { onToggleRunning(bot) },
           onOpenSecurity = { onOpenSecurity(bot) },
           onOpenStats = { onOpenStats(bot) },
           onOpenWarns = { onOpenWarns(bot) },
+          onOpenGlobalBans = onOpenGlobalBans,
           onOpenScheduled = { onOpenScheduled(bot) },
           onOpenBroadcast = { onOpenBroadcast(bot) },
           onOpenPolls = { onOpenPolls(bot) },
@@ -314,11 +318,13 @@ private fun BotCard(
   commandCount: Int,
   ruleCount: Int,
   warnCount: Int,
+  globalBanCount: Int,
   onSelect: () -> Unit,
   onToggleRunning: () -> Unit,
   onOpenSecurity: () -> Unit,
   onOpenStats: () -> Unit,
   onOpenWarns: () -> Unit,
+  onOpenGlobalBans: () -> Unit,
   onOpenScheduled: () -> Unit,
   onOpenBroadcast: () -> Unit,
   onOpenPolls: () -> Unit,
@@ -475,7 +481,7 @@ private fun BotCard(
             contentColor = MaterialTheme.colorScheme.onTertiaryContainer,
           )
         }
-        if (bot.blockForwards || bot.blockStickers || bot.blockGifs || bot.blockVoiceAudio || bot.bannedWords.isNotBlank()) {
+        if (bot.blockForwards || bot.blockStickers || bot.blockGifs || bot.blockVoiceAudio || bot.bannedWords.isNotBlank() || bot.blockExcessiveCaps || bot.maxMessageLength > 0 || bot.maxMentions > 0 || bot.blockDuplicateMessages || bot.blockSuspiciousText || bot.blockUnauthorizedBots) {
           MonoBadge(
             text = "Filtros",
             containerColor = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.5f),
@@ -494,6 +500,13 @@ private fun BotCard(
             text = "$warnCount warns",
             containerColor = MaterialTheme.colorScheme.errorContainer,
             contentColor = MaterialTheme.colorScheme.onErrorContainer,
+          )
+        }
+        if (bot.adminOnlyMode) {
+          MonoBadge(
+            text = "Solo admins",
+            containerColor = MaterialTheme.colorScheme.tertiaryContainer,
+            contentColor = MaterialTheme.colorScheme.onTertiaryContainer,
           )
         }
         if (bot.raidModeEnabled) {
@@ -524,7 +537,7 @@ private fun BotCard(
               imageVector = Icons.Rounded.Shield,
               contentDescription = "Seguridad y anti-spam",
               tint =
-                if (bot.antiLinkEnabled || bot.captchaEnabled || bot.antiFloodEnabled || bot.nightModeEnabled)
+                if (bot.antiLinkEnabled || bot.captchaEnabled || bot.antiFloodEnabled || bot.nightModeEnabled || bot.adminOnlyMode || bot.raidModeEnabled || bot.progressivePunishment || bot.blockExcessiveCaps || bot.maxMessageLength > 0 || bot.maxMentions > 0 || bot.blockDuplicateMessages || bot.blockSuspiciousText || bot.blockUnauthorizedBots)
                   MaterialTheme.colorScheme.primary
                 else MaterialTheme.colorScheme.onSurfaceVariant,
               modifier = Modifier.size(20.dp),
@@ -561,6 +574,14 @@ private fun BotCard(
               onClick = {
                 showMoreMenu = false
                 onOpenWarns()
+              },
+            )
+            DropdownMenuItem(
+              text = { Text(if (globalBanCount > 0) "Bans globales ($globalBanCount)" else "Bans globales (GBan)") },
+              leadingIcon = { Icon(Icons.Rounded.GppBad, contentDescription = null) },
+              onClick = {
+                showMoreMenu = false
+                onOpenGlobalBans()
               },
             )
             DropdownMenuItem(

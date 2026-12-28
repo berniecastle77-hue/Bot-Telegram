@@ -90,4 +90,54 @@ class ModLogFormatterTest {
     val links = LinkDetector.findDisallowedLinks(msg, "ejemplo.com")
     assertEquals(listOf("https://malo.example/join"), links)
   }
+
+  @Test
+  fun extractEvidence_handlesStickerDocumentAndHighestResPhoto() {
+    val stickerMsg = TgMessage(messageId = 10L, sticker = TgMediaStub(fileId = "stk_1"))
+    val stickerEv = ModLogFormatter.extractEvidence(stickerMsg)
+    assertEquals(ModLogFormatter.EvidenceKind.STICKER, stickerEv?.kind)
+    assertEquals("stk_1", stickerEv?.fileId)
+    assertEquals(false, stickerEv?.kind?.supportsCaption)
+
+    val docMsg =
+      TgMessage(
+        messageId = 11L,
+        document = TgMediaStub(fileId = "doc_1", fileName = "promo.apk"),
+        caption = "Instala esto",
+      )
+    val docEv = ModLogFormatter.extractEvidence(docMsg)
+    assertEquals(ModLogFormatter.EvidenceKind.DOCUMENT, docEv?.kind)
+    assertEquals("promo.apk", docEv?.fileName)
+    assertEquals("Instala esto", docEv?.captionSnippet)
+    assertEquals("Archivo (promo.apk)", ModLogFormatter.describeMedia(docMsg))
+
+    val photoMsg =
+      TgMessage(
+        messageId = 12L,
+        photo = listOf(TgMediaStub("small"), TgMediaStub("largest")),
+      )
+    assertEquals("largest", ModLogFormatter.extractEvidence(photoMsg)?.fileId)
+  }
+
+  @Test
+  fun describeMedia_includesVideoNote() {
+    val msg = TgMessage(messageId = 20L, videoNote = TgMediaStub(fileId = "vn_1"))
+    assertEquals("Videomensaje", ModLogFormatter.describeMedia(msg))
+    assertEquals(ModLogFormatter.EvidenceKind.VIDEO_NOTE, ModLogFormatter.extractEvidence(msg)?.kind)
+    assertEquals(false, ModLogFormatter.extractEvidence(msg)?.kind?.supportsCaption)
+  }
+
+  @Test
+  fun buildDetail_includesRecentTextsHistory() {
+    val html =
+      ModLogFormatter.buildDetail(
+        chatLabelHtml = ModLogFormatter.formatChatById(-100555L, "Grupo"),
+        moderatorHtml = "Sistema",
+        action = "Ban aplicado",
+        recentTexts = listOf("hola <spam>", "mira este link"),
+      )
+    assertTrue(html.contains("<b>Últimos mensajes (2):</b>"))
+    assertTrue(html.contains("hola &lt;spam&gt;"))
+    assertTrue(html.contains("mira este link"))
+  }
 }

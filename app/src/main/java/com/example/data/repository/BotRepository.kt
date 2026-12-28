@@ -8,6 +8,7 @@ import com.example.data.local.BotEntity
 import com.example.data.local.BotLogEntity
 import com.example.data.local.BotNoteEntity
 import com.example.data.local.GiveawayEntity
+import com.example.data.local.GlobalBanEntity
 import com.example.data.local.GroupAdminPack
 import com.example.data.local.InlineButton
 import com.example.data.local.InlineButtonCodec
@@ -30,10 +31,15 @@ import com.example.data.remote.TgInlineKeyboardMarkup
 import com.example.data.remote.TgPinMessageRequest
 import com.example.data.remote.TgRestrictChatMemberRequest
 import com.example.data.remote.TgSendAnimationRequest
+import com.example.data.remote.TgSendAudioRequest
+import com.example.data.remote.TgSendDocumentRequest
 import com.example.data.remote.TgSendMessageRequest
 import com.example.data.remote.TgSendPhotoRequest
 import com.example.data.remote.TgSendPollRequest
+import com.example.data.remote.TgSendStickerRequest
+import com.example.data.remote.TgSendVideoNoteRequest
 import com.example.data.remote.TgSendVideoRequest
+import com.example.data.remote.TgSendVoiceRequest
 import com.example.data.remote.TgSetChatPermissionsRequest
 import com.example.data.remote.TgSetCommandsRequest
 import com.example.data.remote.TgUnbanChatMemberRequest
@@ -71,6 +77,10 @@ class BotRepository(
   val allScheduledMessagesFlow: Flow<List<ScheduledMessageEntity>> = dao.observeAllScheduledMessages()
   val allNotesFlow: Flow<List<BotNoteEntity>> = dao.observeAllNotes()
   val allGiveawaysFlow: Flow<List<GiveawayEntity>> = dao.observeAllGiveaways()
+  val allGlobalBansFlow: Flow<List<GlobalBanEntity>> = dao.observeAllGlobalBans()
+
+  @Volatile private var globalBanCacheLoaded = false
+  private val globalBanIdCache = java.util.concurrent.ConcurrentHashMap.newKeySet<Long>()
 
   fun decryptToken(bot: BotEntity): String = TokenCipher.decrypt(bot.encryptedToken)
 
@@ -431,6 +441,7 @@ class BotRepository(
 
   /**
    * Forwards a compact moderation log card to the bot's configured private admin log channel (if set).
+   * Returns the sent log message ID so offending media/evidence can be threaded as a reply.
    */
   suspend fun sendModLog(
     bot: BotEntity,
@@ -438,8 +449,9 @@ class BotRepository(
     title: String,
     detailHtml: String,
     icon: String = "📋",
-  ) {
-    val logChatId = bot.logChannelId.trim().toLongOrNull() ?: return
+    buttons: List<InlineButton> = emptyList(),
+  ): Long? {
+    val logChatId = bot.logChannelId.trim().toLongOrNull() ?: return null
     val safeTitle = com.example.domain.ModLogFormatter.escapeHtml(title)
     val header = if (icon.isBlank()) "<b>$safeTitle</b>" else "$icon <b>$safeTitle</b>"
     val rawText = "$header\n━━━━━━━━━━━━━━━━━━\n$detailHtml"
@@ -448,11 +460,209 @@ class BotRepository(
       ReplyMatch(
         text = text,
         parseMode = ParseMode.HTML,
-        buttons = emptyList(),
+        buttons = buttons,
         source = MatchSource.Fallback,
         sourceLabel = "Log channel",
       )
-    runCatching { sendReply(token, logChatId, match) }
+    return runCatching { sendReply(token, logChatId, match).getOrNull() }.getOrNull()
+  }
+
+  /**
+   * Sends a one-tap test card to verify the configured log channel ID and bot posting permissions.
+   */
+  suspend fun testLogChannel(bot: BotEntity, rawChatId: String): Result<String> = runCatching {
+    val targetChatId = rawChatId.trim().toLongOrNull()
+      ?: throw IllegalArgumentException("Ingresa un Chat ID numérico válido (ej. -1001234567890).")
+    val token = decryptToken(bot)
+    require(token.isNotBlank()) { "Agrega un token válido de @BotFather antes de probar el canal." }
+    val detail =
+      com.example.domain.ModLogFormatter.buildDetail(
+        chatLabelHtml = com.example.domain.ModLogFormatter.formatChatById(targetChatId, "Canal de prueba"),
+        moderatorHtml = "Prueba desde la app",
+        action = "Verificación de conexión del canal de logs",
+        result = "OK",
+        botUsername = bot.username,
+        hashtags = listOf("prueba", "logs"),
+      )
+    val text = "✅ <b>PRUEBA DE CANAL DE LOGS</b>\n━━━━━━━━━━━━━━━━━━\n$detail"
+    val match =
+      ReplyMatch(
+        text = text,
+        parseMode = ParseMode.HTML,
+        buttons = listOf(GroupAdminPack.CLOSE_BUTTON),
+        source = MatchSource.Fallback,
+        sourceLabel = "Prueba de log",
+      )
+    sendReply(token, targetChatId, match).getOrThrow()
+    "Mensaje de prueba enviado al canal $targetChatId."
+  }
+
+  // Global bans (GBan shared across all bots/groups)
+  private suspend fun ensureGlobalBanCache() {
+    if (!globalBanCacheLoaded) {
+      val ids = dao.getAllGlobalBanIds()
+      globalBanIdCache.clear()
+      globalBanIdCache.addAll(ids)
+      globalBanCacheLoaded = true
+    }
+  }
+
+  suspend fun isGloballyBanned(userId: Long): Boolean {
+    ensureGlobalBanCache()
+    return globalBanIdCache.contains(userId)
+  }
+
+  suspend fun getGlobalBan(userId: Long): GlobalBanEntity? {
+    if (!isGloballyBanned(userId)) return null
+    return dao.getGlobalBan(userId)
+  }
+
+  suspend fun addGlobalBan(
+    userId: Long,
+    displayName: String = "",
+    reason: String = "Ban global",
+    bannedBy: String = "Admin",
+  ) {
+    dao.upsertGlobalBan(
+      GlobalBanEntity(
+        userId = userId,
+        displayName = displayName.trim().take(120),
+        reason = reason.trim().ifBlank { "Ban global" }.take(300),
+        bannedBy = bannedBy.trim().take(120),
+        createdAt = System.currentTimeMillis(),
+      )
+    )
+    globalBanIdCache.add(userId)
+    globalBanCacheLoaded = true
+  }
+
+  suspend fun removeGlobalBan(userId: Long): Boolean {
+    val deleted = dao.deleteGlobalBanById(userId) > 0
+    globalBanIdCache.remove(userId)
+    return deleted
+  }
+
+  /**
+   * Sends a captured file/sticker/photo/video/GIF/audio/voice/video_note to the private log channel
+   * using its Telegram file_id, threaded under the corresponding moderation log card when possible.
+   */
+  suspend fun sendEvidenceToLog(
+    bot: BotEntity,
+    token: String,
+    evidence: com.example.domain.ModLogFormatter.LogEvidence,
+    labelHtml: String,
+    replyToLogMessageId: Long? = null,
+  ) {
+    val logChatId = bot.logChannelId.trim().toLongOrNull() ?: return
+    val caption =
+      if (evidence.kind.supportsCaption) {
+        val base = buildString {
+          append(labelHtml)
+          if (!evidence.fileName.isNullOrBlank()) {
+            append("\n<b>Archivo:</b> <code>")
+            append(com.example.domain.ModLogFormatter.escapeHtml(evidence.fileName))
+            append("</code>")
+          }
+          if (!evidence.captionSnippet.isNullOrBlank()) {
+            append("\n<blockquote>")
+            append(com.example.domain.ModLogFormatter.escapeHtml(evidence.captionSnippet))
+            append("</blockquote>")
+          }
+        }
+        if (base.length > 1000) base.take(999) + "…" else base
+      } else {
+        null
+      }
+
+    runCatching {
+      val parseMode = if (caption != null) "HTML" else null
+      when (evidence.kind) {
+        com.example.domain.ModLogFormatter.EvidenceKind.PHOTO ->
+          api.sendPhoto(
+            token,
+            TgSendPhotoRequest(
+              chatId = logChatId,
+              photo = evidence.fileId,
+              caption = caption,
+              parseMode = parseMode,
+              replyToMessageId = replyToLogMessageId,
+            ),
+          )
+        com.example.domain.ModLogFormatter.EvidenceKind.VIDEO ->
+          api.sendVideo(
+            token,
+            TgSendVideoRequest(
+              chatId = logChatId,
+              video = evidence.fileId,
+              caption = caption,
+              parseMode = parseMode,
+              replyToMessageId = replyToLogMessageId,
+            ),
+          )
+        com.example.domain.ModLogFormatter.EvidenceKind.ANIMATION ->
+          api.sendAnimation(
+            token,
+            TgSendAnimationRequest(
+              chatId = logChatId,
+              animation = evidence.fileId,
+              caption = caption,
+              parseMode = parseMode,
+              replyToMessageId = replyToLogMessageId,
+            ),
+          )
+        com.example.domain.ModLogFormatter.EvidenceKind.STICKER ->
+          api.sendSticker(
+            token,
+            TgSendStickerRequest(
+              chatId = logChatId,
+              sticker = evidence.fileId,
+              replyToMessageId = replyToLogMessageId,
+            ),
+          )
+        com.example.domain.ModLogFormatter.EvidenceKind.DOCUMENT ->
+          api.sendDocument(
+            token,
+            TgSendDocumentRequest(
+              chatId = logChatId,
+              document = evidence.fileId,
+              caption = caption,
+              parseMode = parseMode,
+              replyToMessageId = replyToLogMessageId,
+            ),
+          )
+        com.example.domain.ModLogFormatter.EvidenceKind.VOICE ->
+          api.sendVoice(
+            token,
+            TgSendVoiceRequest(
+              chatId = logChatId,
+              voice = evidence.fileId,
+              caption = caption,
+              parseMode = parseMode,
+              replyToMessageId = replyToLogMessageId,
+            ),
+          )
+        com.example.domain.ModLogFormatter.EvidenceKind.AUDIO ->
+          api.sendAudio(
+            token,
+            TgSendAudioRequest(
+              chatId = logChatId,
+              audio = evidence.fileId,
+              caption = caption,
+              parseMode = parseMode,
+              replyToMessageId = replyToLogMessageId,
+            ),
+          )
+        com.example.domain.ModLogFormatter.EvidenceKind.VIDEO_NOTE ->
+          api.sendVideoNote(
+            token,
+            TgSendVideoNoteRequest(
+              chatId = logChatId,
+              videoNote = evidence.fileId,
+              replyToMessageId = replyToLogMessageId,
+            ),
+          )
+      }
+    }
   }
 
   // Quick notes (/save, #note)
@@ -1090,16 +1300,33 @@ class BotRepository(
       Result.failure(IllegalStateException(redactToken(e.message ?: "Error al editar mensaje.", token)))
     }
 
+  private val adminCache = java.util.concurrent.ConcurrentHashMap<String, Pair<Boolean, Long>>()
+
   suspend fun isChatAdmin(token: String, chatId: Long, userId: Long): Boolean {
     return try {
       val resp = api.getChatMember(token, chatId, userId)
       val status = resp.result?.status
-      resp.ok && (status == "creator" || status == "administrator")
+      val isAdmin = resp.ok && (status == "creator" || status == "administrator")
+      adminCache["$chatId:$userId"] = isAdmin to System.currentTimeMillis()
+      isAdmin
     } catch (ce: CancellationException) {
       throw ce
     } catch (_: Exception) {
       false
     }
+  }
+
+  /**
+   * Cached admin check (20s TTL) to avoid hitting Telegram rate limits on frequent group messages.
+   */
+  suspend fun isChatAdminCached(token: String, chatId: Long, userId: Long): Boolean {
+    val key = "$chatId:$userId"
+    val cached = adminCache[key]
+    val now = System.currentTimeMillis()
+    if (cached != null && now - cached.second < 20_000L) {
+      return cached.first
+    }
+    return isChatAdmin(token, chatId, userId)
   }
 
   suspend fun getChatMemberCount(token: String, chatId: Long): Result<Int> =
@@ -1116,9 +1343,22 @@ class BotRepository(
       else throw IllegalStateException(resp.description ?: "No se pudieron obtener administradores.")
     }
 
-  suspend fun banChatMember(token: String, chatId: Long, userId: Long): Result<Unit> =
+  suspend fun banChatMember(
+    token: String,
+    chatId: Long,
+    userId: Long,
+    untilEpochSeconds: Long? = null,
+  ): Result<Unit> =
     safeTgCall(token) {
-      val resp = api.banChatMember(token, TgBanChatMemberRequest(chatId = chatId, userId = userId))
+      val resp =
+        api.banChatMember(
+          token,
+          TgBanChatMemberRequest(
+            chatId = chatId,
+            userId = userId,
+            untilDate = untilEpochSeconds,
+          ),
+        )
       if (!resp.ok) throw IllegalStateException(resp.description ?: "Telegram rechazó el bloqueo.")
     }
 
@@ -1244,6 +1484,16 @@ class BotRepository(
             autoStartOnBoot = sec.autoStartOnBoot,
             logChannelId = sec.logChannelId,
             raidModeEnabled = sec.raidModeEnabled,
+            adminOnlyMode = sec.adminOnlyMode,
+            progressivePunishment = sec.progressivePunishment,
+            blockExcessiveCaps = sec.blockExcessiveCaps,
+            maxMessageLength = sec.maxMessageLength,
+            maxMentions = sec.maxMentions,
+            captchaTimeoutSec = sec.captchaTimeoutSec,
+            blockDuplicateMessages = sec.blockDuplicateMessages,
+            blockUnauthorizedBots = sec.blockUnauthorizedBots,
+            trustedUserIds = sec.trustedUserIds,
+            blockSuspiciousText = sec.blockSuspiciousText,
           )
         )
       }

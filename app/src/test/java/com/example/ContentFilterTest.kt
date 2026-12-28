@@ -85,4 +85,44 @@ class ContentFilterTest {
     val ids = ContentFilter.parseChatIds("-1001234567890, -1009876543210; abc")
     assertEquals(listOf(-1001234567890L, -1009876543210L), ids)
   }
+
+  @Test
+  fun detectsExcessiveCapsMaxLengthAndMentions() {
+    val bot =
+      BotEntity(
+        name = "Test",
+        blockExcessiveCaps = true,
+        maxMessageLength = 30,
+        maxMentions = 2,
+      )
+
+    assertTrue(ContentFilter.isExcessiveCaps("HOLA ESTO ES PURO SPAM EN MAYUSCULAS"))
+    assertFalse(ContentFilter.isExcessiveCaps("OK HOLA"))
+    assertFalse(ContentFilter.isExcessiveCaps("Hola amigos, esto es un mensaje normal"))
+
+    assertNotNull(ContentFilter.detectBlockedContent(TgMessage(text = "A".repeat(31)), bot))
+    assertNotNull(
+      ContentFilter.detectBlockedContent(
+        TgMessage(text = "Hola @uno @dos @tres"),
+        bot,
+      )
+    )
+    assertEquals(3, ContentFilter.countMentions(TgMessage(text = "Hola @uno @dos @tres")))
+    assertNull(ContentFilter.detectBlockedContent(TgMessage(text = "Hola @uno @dos"), bot))
+  }
+
+  @Test
+  fun detectsSuspiciousTextAndNormalizesDuplicates() {
+    val bot = BotEntity(name = "Test", blockSuspiciousText = true)
+
+    assertNotNull(ContentFilter.findSuspiciousTextReason("spam\u200B\u200B\u200Btexto"))
+    assertNotNull(ContentFilter.findSuspiciousTextReason("hola \u202E aloh"))
+    assertNotNull(ContentFilter.findSuspiciousTextReason("Привет мир спам"))
+    assertNotNull(ContentFilter.detectBlockedContent(TgMessage(text = "مرحبا بكم"), bot))
+    assertNull(ContentFilter.findSuspiciousTextReason("Hola, ¿cómo están todos hoy?"))
+    assertNull(ContentFilter.detectBlockedContent(TgMessage(text = "Mensaje válido en español"), bot))
+
+    assertEquals(setOf(111L, 222L), ContentFilter.parseUserIds("111, 222; invalid 111"))
+    assertEquals("hola mundo", ContentFilter.normalizeForDuplicateCheck("  HoLa   MUNDO \n "))
+  }
 }

@@ -65,6 +65,7 @@ import com.example.ui.components.BroadcastSheet
 import com.example.ui.components.CommandEditorSheet
 import com.example.ui.components.ConfirmDeleteDialog
 import com.example.ui.components.GiveawaysAndPollsSheet
+import com.example.ui.components.GlobalBansSheet
 import com.example.ui.components.JsonTransferDialog
 import com.example.ui.components.ModerationSettingsSheet
 import com.example.ui.components.ScheduledMessagesSheet
@@ -113,6 +114,7 @@ fun TeleForgeApp(
   var securityBot by remember { mutableStateOf<BotEntity?>(null) }
   var statsBot by remember { mutableStateOf<BotEntity?>(null) }
   var warnsBot by remember { mutableStateOf<BotEntity?>(null) }
+  var showGlobalBans by remember { mutableStateOf(false) }
   var scheduledBot by remember { mutableStateOf<BotEntity?>(null) }
   var broadcastBot by remember { mutableStateOf<BotEntity?>(null) }
   var pollsBot by remember { mutableStateOf<BotEntity?>(null) }
@@ -298,6 +300,7 @@ fun TeleForgeApp(
                 onOpenSecurity = { securityBot = it },
                 onOpenStats = { statsBot = it },
                 onOpenWarns = { warnsBot = it },
+                onOpenGlobalBans = { showGlobalBans = true },
                 onOpenScheduled = { scheduledBot = it },
                 onOpenBroadcast = { broadcastBot = it },
                 onOpenPolls = { pollsBot = it },
@@ -467,7 +470,23 @@ fun TeleForgeApp(
       onSave = { updated ->
         viewModel.updateBotModeration(updated) { securityBot = null }
       },
+      onTestLogChannel = { rawChatId, onResult ->
+        viewModel.testLogChannel(bot, rawChatId, onResult)
+      },
       onDismiss = { securityBot = null },
+    )
+  }
+
+  if (showGlobalBans) {
+    GlobalBansSheet(
+      globalBans = uiState.allGlobalBans,
+      onAddGlobalBan = { userId, name, reason ->
+        viewModel.addGlobalBan(userId, name, reason)
+      },
+      onRemoveGlobalBan = { userId ->
+        viewModel.removeGlobalBan(userId)
+      },
+      onDismiss = { showGlobalBans = false },
     )
   }
 

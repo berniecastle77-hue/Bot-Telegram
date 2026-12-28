@@ -14,33 +14,47 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.AlternateEmail
+import androidx.compose.material.icons.rounded.AdminPanelSettings
 import androidx.compose.material.icons.rounded.Block
 import androidx.compose.material.icons.rounded.CleaningServices
+import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.ForwardToInbox
 import androidx.compose.material.icons.rounded.Gif
 import androidx.compose.material.icons.rounded.GraphicEq
+import androidx.compose.material.icons.rounded.HowToReg
 import androidx.compose.material.icons.rounded.LinkOff
 import androidx.compose.material.icons.rounded.NightlightRound
 import androidx.compose.material.icons.rounded.Policy
 import androidx.compose.material.icons.rounded.ReceiptLong
 import androidx.compose.material.icons.rounded.RestartAlt
+import androidx.compose.material.icons.rounded.Send
 import androidx.compose.material.icons.rounded.Shield
+import androidx.compose.material.icons.rounded.SmartToy
 import androidx.compose.material.icons.rounded.TagFaces
+import androidx.compose.material.icons.rounded.TextFields
+import androidx.compose.material.icons.rounded.TextIncrease
 import androidx.compose.material.icons.rounded.Timer
+import androidx.compose.material.icons.rounded.Translate
+import androidx.compose.material.icons.rounded.TrendingUp
 import androidx.compose.material.icons.rounded.VerifiedUser
 import androidx.compose.material.icons.rounded.Waves
 import androidx.compose.material3.Button
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -61,6 +75,7 @@ import com.example.data.local.WarnAction
 fun ModerationSettingsSheet(
   bot: BotEntity,
   onSave: (BotEntity) -> Unit,
+  onTestLogChannel: (String, (Result<String>) -> Unit) -> Unit = { _, _ -> },
   onDismiss: () -> Unit,
 ) {
   val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
@@ -88,10 +103,27 @@ fun ModerationSettingsSheet(
   var nightModeEndHour by remember(bot.id) { mutableIntStateOf(bot.nightModeEndHour.coerceIn(0, 23)) }
   var nightModeChatId by remember(bot.id) { mutableStateOf(bot.nightModeChatId) }
 
-  // Boot auto-start, log channel & anti-raid
+  // Boot auto-start, log channel, anti-raid & admin-only mode
   var autoStartOnBoot by remember(bot.id) { mutableStateOf(bot.autoStartOnBoot) }
   var logChannelId by remember(bot.id) { mutableStateOf(bot.logChannelId) }
   var raidModeEnabled by remember(bot.id) { mutableStateOf(bot.raidModeEnabled) }
+  var adminOnlyMode by remember(bot.id) { mutableStateOf(bot.adminOnlyMode) }
+
+  // Progressive punishment & extra anti-spam filters
+  var progressivePunishment by remember(bot.id) { mutableStateOf(bot.progressivePunishment) }
+  var blockExcessiveCaps by remember(bot.id) { mutableStateOf(bot.blockExcessiveCaps) }
+  var maxMessageLength by remember(bot.id) { mutableIntStateOf(bot.maxMessageLength) }
+  var maxMentions by remember(bot.id) { mutableIntStateOf(bot.maxMentions) }
+  var captchaTimeoutSec by remember(bot.id) { mutableIntStateOf(bot.captchaTimeoutSec) }
+  var blockDuplicateMessages by remember(bot.id) { mutableStateOf(bot.blockDuplicateMessages) }
+  var blockUnauthorizedBots by remember(bot.id) { mutableStateOf(bot.blockUnauthorizedBots) }
+  var trustedUserIds by remember(bot.id) { mutableStateOf(bot.trustedUserIds) }
+  var blockSuspiciousText by remember(bot.id) { mutableStateOf(bot.blockSuspiciousText) }
+
+  // Log channel test status
+  var isTestingLog by remember(bot.id) { mutableStateOf(false) }
+  var logTestMessage by remember(bot.id) { mutableStateOf<String?>(null) }
+  var logTestIsError by remember(bot.id) { mutableStateOf(false) }
 
   ModalBottomSheet(
     onDismissRequest = onDismiss,
@@ -207,6 +239,84 @@ fun ModerationSettingsSheet(
         modifier = Modifier.fillMaxWidth().testTag("input_banned_words"),
       )
 
+      SettingSwitchRow(
+        icon = Icons.Rounded.TextIncrease,
+        title = "Bloquear exceso de MAYÚSCULAS",
+        subtitle = "Borra mensajes largos donde al menos el 75 % esté en mayúsculas.",
+        checked = blockExcessiveCaps,
+        onCheckedChange = { blockExcessiveCaps = it },
+        testTag = "switch_block_caps",
+      )
+
+      Row(
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(10.dp),
+      ) {
+        Icon(
+          imageVector = Icons.Rounded.TextFields,
+          contentDescription = null,
+          tint = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+        Text(
+          text = "Largo máximo de mensaje",
+          style = MaterialTheme.typography.titleSmall,
+          fontWeight = FontWeight.SemiBold,
+          color = MaterialTheme.colorScheme.onSurface,
+        )
+      }
+      FlowRow(
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        verticalArrangement = Arrangement.spacedBy(4.dp),
+      ) {
+        listOf(0 to "No", 500 to "500", 1000 to "1000", 1500 to "1500").forEach { (limit, label) ->
+          FilterChip(
+            selected = maxMessageLength == limit,
+            onClick = { maxMessageLength = limit },
+            label = { Text(label) },
+            modifier = Modifier.height(48.dp).testTag("chip_max_length_$limit"),
+          )
+        }
+      }
+
+      Row(
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(10.dp),
+      ) {
+        Icon(
+          imageVector = Icons.Rounded.AlternateEmail,
+          contentDescription = null,
+          tint = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+        Text(
+          text = "Máximo de menciones (@usuario)",
+          style = MaterialTheme.typography.titleSmall,
+          fontWeight = FontWeight.SemiBold,
+          color = MaterialTheme.colorScheme.onSurface,
+        )
+      }
+      FlowRow(
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        verticalArrangement = Arrangement.spacedBy(4.dp),
+      ) {
+        listOf(0 to "No", 3 to "3", 5 to "5", 8 to "8").forEach { (limit, label) ->
+          FilterChip(
+            selected = maxMentions == limit,
+            onClick = { maxMentions = limit },
+            label = { Text(label) },
+            modifier = Modifier.height(48.dp).testTag("chip_max_mentions_$limit"),
+          )
+        }
+      }
+
+      SettingSwitchRow(
+        icon = Icons.Rounded.Translate,
+        title = "Bloquear texto raro / otros alfabetos",
+        subtitle = "Filtra caracteres invisibles, texto invertido (RTL) y spam cirílico, árabe o hebreo.",
+        checked = blockSuspiciousText,
+        onCheckedChange = { blockSuspiciousText = it },
+        testTag = "switch_block_suspicious_text",
+      )
+
       HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
 
       // Warn limit & action
@@ -250,6 +360,15 @@ fun ModerationSettingsSheet(
         }
       }
 
+      SettingSwitchRow(
+        icon = Icons.Rounded.TrendingUp,
+        title = "Castigo progresivo",
+        subtitle = "Aplica silencio automático de 10 min en la advertencia previa al límite.",
+        checked = progressivePunishment,
+        onCheckedChange = { progressivePunishment = it },
+        testTag = "switch_progressive_punishment",
+      )
+
       HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
 
       // Captcha, anti-flood, service messages
@@ -260,6 +379,46 @@ fun ModerationSettingsSheet(
         checked = captchaEnabled,
         onCheckedChange = { captchaEnabled = it },
         testTag = "switch_captcha",
+      )
+      AnimatedVisibility(visible = captchaEnabled) {
+        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+          Text(
+            text = "Expulsar si no verifica en",
+            style = MaterialTheme.typography.labelLarge,
+            color = MaterialTheme.colorScheme.onSurface,
+          )
+          FlowRow(
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalArrangement = Arrangement.spacedBy(4.dp),
+          ) {
+            listOf(0 to "No", 60 to "1 min", 120 to "2 min", 300 to "5 min").forEach { (sec, label) ->
+              FilterChip(
+                selected = captchaTimeoutSec == sec,
+                onClick = { captchaTimeoutSec = sec },
+                label = { Text(label) },
+                modifier = Modifier.height(48.dp).testTag("chip_captcha_timeout_$sec"),
+              )
+            }
+          }
+        }
+      }
+
+      SettingSwitchRow(
+        icon = Icons.Rounded.ContentCopy,
+        title = "Anti-mensajes duplicados",
+        subtitle = "Borra y advierte si alguien repite el mismo mensaje 3 veces en 60 segundos.",
+        checked = blockDuplicateMessages,
+        onCheckedChange = { blockDuplicateMessages = it },
+        testTag = "switch_block_duplicates",
+      )
+
+      SettingSwitchRow(
+        icon = Icons.Rounded.SmartToy,
+        title = "Bloquear bots no autorizados",
+        subtitle = "Expulsa automáticamente bots añadidos por miembros que no sean admins.",
+        checked = blockUnauthorizedBots,
+        onCheckedChange = { blockUnauthorizedBots = it },
+        testTag = "switch_block_unauthorized_bots",
       )
 
       SettingSwitchRow(
@@ -400,6 +559,15 @@ fun ModerationSettingsSheet(
       HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
 
       SettingSwitchRow(
+        icon = Icons.Rounded.AdminPanelSettings,
+        title = "Solo responder a admins",
+        subtitle = "En grupos, solo los administradores activan comandos, notas, botones y auto-respuestas.",
+        checked = adminOnlyMode,
+        onCheckedChange = { adminOnlyMode = it },
+        testTag = "switch_admin_only",
+      )
+
+      SettingSwitchRow(
         icon = Icons.Rounded.Policy,
         title = "Modo anti-raid (pánico)",
         subtitle = "Expulsa automáticamente a quien entre hasta desactivarlo (o con /raid off).",
@@ -409,15 +577,75 @@ fun ModerationSettingsSheet(
       )
 
       OutlinedTextField(
+        value = trustedUserIds,
+        onValueChange = { trustedUserIds = it },
+        label = { Text("Usuarios de confianza (lista blanca IDs)") },
+        placeholder = { Text("123456789, 987654321") },
+        leadingIcon = { Icon(Icons.Rounded.HowToReg, contentDescription = null) },
+        supportingText = { Text("Exime a estos IDs de anti-link, filtros, flood y duplicados.") },
+        singleLine = true,
+        modifier = Modifier.fillMaxWidth().testTag("input_trusted_users"),
+      )
+
+      OutlinedTextField(
         value = logChannelId,
-        onValueChange = { logChannelId = it },
+        onValueChange = {
+          logChannelId = it
+          logTestMessage = null
+        },
         label = { Text("Canal / grupo privado de logs (Chat ID)") },
         placeholder = { Text("-1009876543210") },
         leadingIcon = { Icon(Icons.Rounded.ReceiptLong, contentDescription = null) },
-        supportingText = { Text("Opcional. El bot enviará allí cada warn, ban, expulsión o enlace borrado.") },
+        supportingText = { Text("Opcional. Envía cada sanción, botones rápidos y evidencias del usuario.") },
         singleLine = true,
         modifier = Modifier.fillMaxWidth().testTag("input_log_channel_id"),
       )
+
+      OutlinedButton(
+        onClick = {
+          isTestingLog = true
+          logTestMessage = null
+          onTestLogChannel(logChannelId.trim()) { result ->
+            isTestingLog = false
+            result.fold(
+              onSuccess = { msg ->
+                logTestIsError = false
+                logTestMessage = msg
+              },
+              onFailure = { err ->
+                logTestIsError = true
+                logTestMessage = err.message ?: "No se pudo enviar el mensaje de prueba."
+              },
+            )
+          }
+        },
+        enabled = !isTestingLog && logChannelId.isNotBlank(),
+        modifier = Modifier.fillMaxWidth().height(48.dp).testTag("test_log_channel_button"),
+      ) {
+        if (isTestingLog) {
+          CircularProgressIndicator(
+            modifier = Modifier.size(18.dp),
+            strokeWidth = 2.dp,
+          )
+          Spacer(modifier = Modifier.width(8.dp))
+          Text("Probando conexión…")
+        } else {
+          Icon(Icons.Rounded.Send, contentDescription = null, modifier = Modifier.size(18.dp))
+          Spacer(modifier = Modifier.width(8.dp))
+          Text("Probar canal de logs")
+        }
+      }
+
+      logTestMessage?.let { msg ->
+        Text(
+          text = msg,
+          style = MaterialTheme.typography.bodySmall,
+          color =
+            if (logTestIsError) MaterialTheme.colorScheme.error
+            else MaterialTheme.colorScheme.primary,
+          modifier = Modifier.padding(horizontal = 4.dp),
+        )
+      }
 
       Spacer(modifier = Modifier.height(4.dp))
 
@@ -456,6 +684,16 @@ fun ModerationSettingsSheet(
                 autoStartOnBoot = autoStartOnBoot,
                 logChannelId = logChannelId.trim(),
                 raidModeEnabled = raidModeEnabled,
+                adminOnlyMode = adminOnlyMode,
+                progressivePunishment = progressivePunishment,
+                blockExcessiveCaps = blockExcessiveCaps,
+                maxMessageLength = maxMessageLength,
+                maxMentions = maxMentions,
+                captchaTimeoutSec = captchaTimeoutSec,
+                blockDuplicateMessages = blockDuplicateMessages,
+                blockUnauthorizedBots = blockUnauthorizedBots,
+                trustedUserIds = trustedUserIds.trim(),
+                blockSuspiciousText = blockSuspiciousText,
               )
             )
           },

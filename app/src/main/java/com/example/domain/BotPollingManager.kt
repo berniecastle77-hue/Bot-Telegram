@@ -28,6 +28,7 @@ class BotPollingManager(
 ) {
   private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
   private val jobs = mutableMapOf<Long, Job>()
+  private val captchaTimeouts = java.util.concurrent.ConcurrentHashMap<String, Job>()
   private val groupAdminExecutor = GroupAdminActionExecutor(repository)
 
   private val _activeBotIds = MutableStateFlow<Set<Long>>(emptySet())
@@ -258,7 +259,42 @@ class BotPollingManager(
                   repository.updateLastUpdateId(botId, update.updateId)
 
                   val message = update.message
+                  val editedMessage = update.editedMessage
                   val callback = update.callbackQuery
+
+                  val onDelete = { cId: Long, mId: Long, sec: Int ->
+                    scheduleAutoDelete(token, cId, mId, sec)
+                  }
+
+                  // Anti-edit guard: detect links, content locks, or spam added via message edits
+                  if (editedMessage != null) {
+                    val editedUser = editedMessage.from
+                    val editedName =
+                      listOfNotNull(editedUser?.firstName, editedUser?.lastName)
+                        .joinToString(" ")
+                        .ifBlank { editedMessage.chat.title ?: "Usuario" }
+                    val editedChatLabel = "Chat ${editedMessage.chat.id} · $editedName"
+                    if (editedMessage.hasAnyAttachment) {
+                      groupAdminExecutor.recordRecentEvidence(botId, editedMessage)
+                    }
+                    groupAdminExecutor.recordRecentText(botId, editedMessage)
+                    if (groupAdminExecutor.tryHandleGlobalBan(latestBot, token, editedMessage, editedChatLabel)) {
+                      continue
+                    }
+                    if (!editedMessage.text.isNullOrBlank() ||
+                      !editedMessage.caption.isNullOrBlank() ||
+                      !editedMessage.entities.isNullOrEmpty() ||
+                      !editedMessage.captionEntities.isNullOrEmpty()
+                    ) {
+                      if (groupAdminExecutor.tryHandleAntiLink(latestBot, token, editedMessage, editedChatLabel, onDelete, isEdited = true)) {
+                        continue
+                      }
+                    }
+                    if (groupAdminExecutor.tryHandleContentFilter(latestBot, token, editedMessage, editedChatLabel, onDelete, isEdited = true)) {
+                      continue
+                    }
+                    continue
+                  }
 
                   // Handle newly joined members: optional service message cleanup + captcha or /bienvenida
                   val newMembers = message?.newChatMembers
@@ -267,7 +303,106 @@ class BotPollingManager(
                     if (latestBot.cleanServiceMessages && isGroup) {
                       repository.deleteMessage(token, message.chat.id, message.messageId)
                     }
-                    val humanMembers = newMembers.filter { !it.isBot }
+                    val remainingMembers = mutableListOf<com.example.data.remote.TgUser>()
+                    // Unauthorized bot blocker: kick bots added by non-admins when enabled
+                    val addedBots = newMembers.filter { it.isBot }
+                    if (latestBot.blockUnauthorizedBots && isGroup && addedBots.isNotEmpty()) {
+                      val selfUsername = latestBot.username.removePrefix("@")
+                      val adder = message.from
+                      val adderIsAdmin =
+                        adder != null && repository.isChatAdmin(token, message.chat.id, adder.id)
+                      if (!adderIsAdmin) {
+                        for (addedBot in addedBots) {
+                          if (selfUsername.isNotBlank() && addedBot.username.equals(selfUsername, ignoreCase = true)) {
+                            continue
+                          }
+                          val kickRes = repository.banChatMember(token, message.chat.id, addedBot.id)
+                          val botLabel = addedBot.username?.let { "@$it" } ?: addedBot.firstName.ifBlank { "Bot" }
+                          repository.log(
+                            botId,
+                            if (kickRes.isSuccess) LogDirection.OUTGOING else LogDirection.ERROR,
+                            if (kickRes.isSuccess) "Bot no autorizado expulsado" else "Error al expulsar bot",
+                            "$botLabel añadido por ${adder?.firstName ?: "miembro"}.",
+                            "Chat ${message.chat.id}",
+                          )
+                          repository.sendModLog(
+                            bot = latestBot,
+                            token = token,
+                            icon = "🤖",
+                            title = if (kickRes.isSuccess) "BOT NO AUTORIZADO · EXPULSADO" else "BOT NO AUTORIZADO · FALLO",
+                            detailHtml =
+                              ModLogFormatter.buildDetail(
+                                chatLabelHtml = ModLogFormatter.formatChat(message.chat),
+                                targetUserHtml = ModLogFormatter.formatUser(addedBot),
+                                moderatorHtml = adder?.let { "Añadido por ${ModLogFormatter.formatUser(it)}" } ?: "Añadido por miembro",
+                                reason = "Solo los administradores pueden añadir bots",
+                                action = if (kickRes.isSuccess) "Bot expulsado y bloqueado" else "No se pudo expulsar",
+                                result = kickRes.fold(onSuccess = { "OK" }, onFailure = { "Error: ${it.message ?: "sin permisos"}" }),
+                                botUsername = latestBot.username,
+                                hashtags = listOf("antibots", "sancion", "seguridad"),
+                              ),
+                          )
+                        }
+                      }
+                    }
+                    if (isGroup && newMembers.any { !it.isBot }) {
+                      for (member in newMembers.filter { !it.isBot }) {
+                        val gban = repository.getGlobalBan(member.id)
+                        if (gban != null) {
+                          val memberName = member.firstName.ifBlank { "Usuario" }
+                          val banRes = repository.banChatMember(token, message.chat.id, member.id)
+                          repository.log(
+                            botId,
+                            if (banRes.isSuccess) LogDirection.OUTGOING else LogDirection.ERROR,
+                            if (banRes.isSuccess) "GBan auto-aplicado (ingreso)" else "GBan: error al bloquear",
+                            "$memberName (${member.id}) — ${gban.reason}",
+                            "Chat ${message.chat.id} · $memberName",
+                          )
+                          val recentHistory = groupAdminExecutor.consumeRecentTexts(botId, message.chat.id, member.id)
+                          val logMsgId =
+                            repository.sendModLog(
+                              bot = latestBot,
+                              token = token,
+                              icon = "🌐",
+                              title = if (banRes.isSuccess) "GBAN AUTO-APLICADO" else "GBAN · FALLO AL BLOQUEAR",
+                              detailHtml =
+                                ModLogFormatter.buildDetail(
+                                  chatLabelHtml = ModLogFormatter.formatChat(message.chat),
+                                  targetUserHtml = ModLogFormatter.formatUser(member),
+                                  moderatorHtml = "Lista negra global (${gban.bannedBy.ifBlank { "Admin" }})",
+                                  reason = gban.reason,
+                                  action = if (banRes.isSuccess) "Bloqueado automáticamente al ingresar" else "No se pudo bloquear",
+                                  result = banRes.fold(onSuccess = { "OK" }, onFailure = { "Error: ${it.message ?: "sin permisos"}" }),
+                                  recentTexts = recentHistory,
+                                  botUsername = latestBot.username,
+                                  hashtags = listOf("gban", "sancion", "ingreso"),
+                                ),
+                              buttons =
+                                groupAdminExecutor.buildSanctionLogButtons(
+                                  chatId = message.chat.id,
+                                  userId = member.id,
+                                  includeUnban = banRes.isSuccess,
+                                  includeResetWarns = false,
+                                ),
+                            )
+                          groupAdminExecutor.sendEvidenceToLog(
+                            bot = latestBot,
+                            token = token,
+                            chatId = message.chat.id,
+                            userId = member.id,
+                            userLabelHtml = ModLogFormatter.formatUser(member),
+                            replyToLogMessageId = logMsgId,
+                            primaryMessage = null,
+                            includeRecentHistory = true,
+                          )
+                        } else {
+                          remainingMembers.add(member)
+                        }
+                      }
+                    } else {
+                      remainingMembers.addAll(newMembers.filter { !it.isBot })
+                    }
+                    val humanMembers = remainingMembers
                     if (latestBot.raidModeEnabled && isGroup && humanMembers.isNotEmpty()) {
                       for (member in humanMembers) {
                         val memberName = member.firstName.ifBlank { "Usuario" }
@@ -290,37 +425,109 @@ class BotPollingManager(
                             "Chat ${message.chat.id} · $memberName",
                           )
                         }
-                        repository.sendModLog(
+                        val recentHistory = groupAdminExecutor.consumeRecentTexts(botId, message.chat.id, member.id)
+                        val logMsgId =
+                          repository.sendModLog(
+                            bot = latestBot,
+                            token = token,
+                            icon = "🚨",
+                            title = if (banRes.isSuccess) "ANTI-RAID · EXPULSIÓN" else "ANTI-RAID · FALLO AL EXPULSAR",
+                            detailHtml =
+                              ModLogFormatter.buildDetail(
+                                chatLabelHtml = ModLogFormatter.formatChat(message.chat),
+                                targetUserHtml = ModLogFormatter.formatUser(member),
+                                moderatorHtml = "Sistema automático (anti-raid)",
+                                reason = "Ingreso durante modo anti-raid activo",
+                                action = if (banRes.isSuccess) "Miembro expulsado automáticamente" else "No se pudo expulsar",
+                                result = banRes.fold(onSuccess = { "OK" }, onFailure = { "Error: ${it.message ?: "sin permisos"}" }),
+                                recentTexts = recentHistory,
+                                botUsername = latestBot.username,
+                                hashtags = if (banRes.isSuccess) listOf("antiraid", "kick", "sancion") else listOf("antiraid", "error"),
+                              ),
+                            buttons =
+                              groupAdminExecutor.buildSanctionLogButtons(
+                                chatId = message.chat.id,
+                                userId = member.id,
+                                includeUnban = banRes.isSuccess,
+                                includeResetWarns = false,
+                              ),
+                          )
+                        groupAdminExecutor.sendEvidenceToLog(
                           bot = latestBot,
                           token = token,
-                          icon = "🚨",
-                          title = if (banRes.isSuccess) "ANTI-RAID · EXPULSIÓN" else "ANTI-RAID · FALLO AL EXPULSAR",
-                          detailHtml =
-                            ModLogFormatter.buildDetail(
-                              chatLabelHtml = ModLogFormatter.formatChat(message.chat),
-                              targetUserHtml = ModLogFormatter.formatUser(member),
-                              moderatorHtml = "Sistema automático (anti-raid)",
-                              reason = "Ingreso durante modo anti-raid activo",
-                              action = if (banRes.isSuccess) "Miembro expulsado automáticamente" else "No se pudo expulsar",
-                              result = banRes.fold(onSuccess = { "OK" }, onFailure = { "Error: ${it.message ?: "sin permisos"}" }),
-                              botUsername = latestBot.username,
-                              hashtags = if (banRes.isSuccess) listOf("antiraid", "kick", "sancion") else listOf("antiraid", "error"),
-                            ),
+                          chatId = message.chat.id,
+                          userId = member.id,
+                          userLabelHtml = ModLogFormatter.formatUser(member),
+                          replyToLogMessageId = logMsgId,
+                          primaryMessage = null,
+                          includeRecentHistory = true,
                         )
                       }
                     } else if (latestBot.captchaEnabled && isGroup && humanMembers.isNotEmpty()) {
                       for (member in humanMembers) {
                         val memberName = member.firstName.ifBlank { "nuevo miembro" }
                         val chatLabel = "Chat ${message.chat.id} · $memberName"
-                        groupAdminExecutor.sendCaptchaPrompt(
-                          bot = latestBot,
-                          token = token,
-                          chatId = message.chat.id,
-                          userId = member.id,
-                          memberName = memberName,
-                          groupTitle = message.chat.title ?: "este grupo",
-                          chatLabel = chatLabel,
-                        )
+                        val promptMsgId =
+                          groupAdminExecutor.sendCaptchaPrompt(
+                            bot = latestBot,
+                            token = token,
+                            chatId = message.chat.id,
+                            userId = member.id,
+                            memberName = memberName,
+                            groupTitle = message.chat.title ?: "este grupo",
+                            chatLabel = chatLabel,
+                          )
+                        val timeoutSec = latestBot.captchaTimeoutSec
+                        if (timeoutSec > 0) {
+                          val pendingKey = "$botId:${message.chat.id}:${member.id}"
+                          captchaTimeouts.remove(pendingKey)?.cancel()
+                          val timeoutJob =
+                            scope.launch {
+                              delay(timeoutSec * 1000L)
+                              val removedJob = captchaTimeouts.remove(pendingKey)
+                              if (removedJob == null) return@launch
+                              if (promptMsgId != null) {
+                                repository.deleteMessage(token, message.chat.id, promptMsgId)
+                              }
+                              val banRes = repository.banChatMember(token, message.chat.id, member.id)
+                              if (banRes.isSuccess) {
+                                repository.unbanChatMember(token, message.chat.id, member.id)
+                              }
+                              repository.log(
+                                botId,
+                                if (banRes.isSuccess) LogDirection.OUTGOING else LogDirection.ERROR,
+                                if (banRes.isSuccess) "Captcha expirado: Expulsión" else "Captcha expirado: Error",
+                                "$memberName no completó la verificación en ${DurationParser.formatSeconds(timeoutSec.toLong())}.",
+                                chatLabel,
+                              )
+                              val currentBot = repository.getBot(botId) ?: latestBot
+                              repository.sendModLog(
+                                bot = currentBot,
+                                token = token,
+                                icon = "⏳",
+                                title = if (banRes.isSuccess) "CAPTCHA EXPIRADO · EXPULSIÓN" else "CAPTCHA EXPIRADO · FALLO",
+                                detailHtml =
+                                  ModLogFormatter.buildDetail(
+                                    chatLabelHtml = ModLogFormatter.formatChat(message.chat),
+                                    targetUserHtml = ModLogFormatter.formatUser(member),
+                                    moderatorHtml = "Sistema automático (captcha)",
+                                    reason = "No pulsó Verificarme en ${DurationParser.formatSeconds(timeoutSec.toLong())}",
+                                    action = if (banRes.isSuccess) "Miembro expulsado automáticamente" else "No se pudo expulsar",
+                                    result = banRes.fold(onSuccess = { "OK" }, onFailure = { "Error: ${it.message ?: "sin permisos"}" }),
+                                    botUsername = currentBot.username,
+                                    hashtags = listOf("captcha", "kick", "sancion"),
+                                  ),
+                                buttons =
+                                  groupAdminExecutor.buildSanctionLogButtons(
+                                    chatId = message.chat.id,
+                                    userId = member.id,
+                                    includeUnban = banRes.isSuccess,
+                                    includeResetWarns = false,
+                                  ),
+                              )
+                            }
+                          captchaTimeouts[pendingKey] = timeoutJob
+                        }
                       }
                     } else if (humanMembers.isNotEmpty()) {
                       val commands = repository.getEnabledCommands(botId)
@@ -400,8 +607,15 @@ class BotPollingManager(
                       ""
                     }
 
-                  val onDelete = { cId: Long, mId: Long, sec: Int ->
-                    scheduleAutoDelete(token, cId, mId, sec)
+                  // Track recent attachments & text snippets for expulsion evidence
+                  if (message != null && message.hasAnyAttachment) {
+                    groupAdminExecutor.recordRecentEvidence(botId, message)
+                  }
+                  if (message != null && message.newChatMembers.isNullOrEmpty() && message.leftChatMember == null) {
+                    groupAdminExecutor.recordRecentText(botId, message)
+                    if (groupAdminExecutor.tryHandleGlobalBan(latestBot, token, message, messageChatLabel)) {
+                      continue
+                    }
                   }
 
                   // Auto-delete disallowed links sent by non-admin members (text or captions) + persistent warn
@@ -426,6 +640,9 @@ class BotPollingManager(
                   // Anti-flood guard for rapid consecutive messages in groups
                   if (message != null && message.newChatMembers.isNullOrEmpty() && message.leftChatMember == null) {
                     if (groupAdminExecutor.tryHandleAntiFlood(latestBot, token, message, messageChatLabel, onDelete)) {
+                      continue
+                    }
+                    if (groupAdminExecutor.tryHandleDuplicates(latestBot, token, message, messageChatLabel, onDelete)) {
                       continue
                     }
                   }
@@ -489,6 +706,13 @@ class BotPollingManager(
                       )
 
                     if (match != null) {
+                      val isGroup = message.chat.type == "group" || message.chat.type == "supergroup"
+                      if (latestBot.adminOnlyMode && isGroup) {
+                        val senderId = user?.id
+                        if (senderId == null || !repository.isChatAdminCached(token, message.chat.id, senderId)) {
+                          continue
+                        }
+                      }
                       val sendRes = repository.sendReply(token, message.chat.id, match)
                       sendRes.fold(
                         onSuccess = {
@@ -516,6 +740,64 @@ class BotPollingManager(
                     val dataText = callback.data.orEmpty()
                     val chatId = callback.message?.chat?.id
                     val messageId = callback.message?.messageId
+
+                    // Quick action buttons inside the private log channel card
+                    if (dataText.startsWith(GroupAdminActionExecutor.LOG_UNBAN_PREFIX) ||
+                      dataText.startsWith(GroupAdminActionExecutor.LOG_RESET_WARNS_PREFIX)
+                    ) {
+                      val isUnban = dataText.startsWith(GroupAdminActionExecutor.LOG_UNBAN_PREFIX)
+                      val prefix =
+                        if (isUnban) GroupAdminActionExecutor.LOG_UNBAN_PREFIX
+                        else GroupAdminActionExecutor.LOG_RESET_WARNS_PREFIX
+                      val payload = dataText.removePrefix(prefix)
+                      val targetChatId = payload.substringBefore(':').toLongOrNull()
+                      val targetUserId = payload.substringAfter(':').toLongOrNull()
+                      if (targetChatId == null || targetUserId == null) {
+                        repository.answerCallback(token, callback.id, "Datos de acción inválidos.")
+                        continue
+                      }
+                      val configuredLogChatId = latestBot.logChannelId.trim().toLongOrNull()
+                      val fromLogChannel = chatId != null && configuredLogChatId != null && chatId == configuredLogChatId
+                      val allowed =
+                        fromLogChannel || repository.isChatAdmin(token, targetChatId, callback.from.id)
+                      if (!allowed) {
+                        repository.answerCallback(token, callback.id, "Solo administradores pueden usar este botón.")
+                        continue
+                      }
+                      if (isUnban) {
+                        val unbanRes = repository.unbanChatMember(token, targetChatId, targetUserId)
+                        unbanRes.fold(
+                          onSuccess = {
+                            repository.answerCallback(token, callback.id, "Usuario $targetUserId desbaneado.")
+                            repository.log(
+                              botId,
+                              LogDirection.OUTGOING,
+                              "Botón Log → Desbanear",
+                              "Usuario $targetUserId desbaneado en chat $targetChatId por ${callback.from.firstName}.",
+                              "Chat $targetChatId",
+                            )
+                          },
+                          onFailure = { err ->
+                            repository.answerCallback(
+                              token,
+                              callback.id,
+                              "No se pudo desbanear: ${err.message?.take(80) ?: "sin permisos"}",
+                            )
+                          },
+                        )
+                      } else {
+                        repository.resetWarn(botId, targetChatId, targetUserId)
+                        repository.answerCallback(token, callback.id, "Advertencias reiniciadas para $targetUserId.")
+                        repository.log(
+                          botId,
+                          LogDirection.SYSTEM,
+                          "Botón Log → Reiniciar warns",
+                          "Warns reiniciados para $targetUserId en chat $targetChatId por ${callback.from.firstName}.",
+                          "Chat $targetChatId",
+                        )
+                      }
+                      continue
+                    }
 
                     // Handle interactive giveaway participation
                     if (dataText.startsWith(BotRepository.JOIN_GIVEAWAY_PREFIX)) {
@@ -572,6 +854,7 @@ class BotPollingManager(
                         continue
                       }
                       if (chatId != null) {
+                        captchaTimeouts.remove("$botId:$chatId:$targetUserId")?.cancel()
                         repository.setChatMemberMuted(token, chatId, targetUserId, muted = false, untilEpochSeconds = null)
                         repository.answerCallback(token, callback.id, "¡Verificado!")
                         val verifiedName = callback.from.firstName.ifBlank { "Usuario" }
@@ -616,6 +899,15 @@ class BotPollingManager(
                         )
                       }
                       continue
+                    }
+
+                    val callbackChatType = callback.message?.chat?.type
+                    val callbackIsGroup = callbackChatType == "group" || callbackChatType == "supergroup"
+                    if (latestBot.adminOnlyMode && callbackIsGroup && chatId != null) {
+                      if (!repository.isChatAdminCached(token, chatId, callback.from.id)) {
+                        repository.answerCallback(token, callback.id, "Solo los administradores pueden usar esto.")
+                        continue
+                      }
                     }
 
                     if (dataText == GroupAdminPack.CLOSE_MESSAGE_CALLBACK) {
@@ -746,6 +1038,10 @@ class BotPollingManager(
   ) {
     val job = jobs.remove(botId)
     job?.cancel()
+    val prefix = "$botId:"
+    captchaTimeouts.keys.filter { it.startsWith(prefix) }.forEach { key ->
+      captchaTimeouts.remove(key)?.cancel()
+    }
     updateActiveIds { it - botId }
     if (!logOnStop) return
     scope.launch {
@@ -759,6 +1055,8 @@ class BotPollingManager(
     val idsToStop = jobs.keys.toList()
     jobs.values.forEach { it.cancel() }
     jobs.clear()
+    captchaTimeouts.values.forEach { it.cancel() }
+    captchaTimeouts.clear()
     updateActiveIds { emptySet() }
     if (idsToStop.isNotEmpty()) {
       scope.launch {

@@ -152,6 +152,16 @@ data class BotEntity(
   val autoStartOnBoot: Boolean = false,
   val logChannelId: String = "",
   val raidModeEnabled: Boolean = false,
+  val adminOnlyMode: Boolean = false,
+  val progressivePunishment: Boolean = false,
+  val blockExcessiveCaps: Boolean = false,
+  val maxMessageLength: Int = 0,
+  val maxMentions: Int = 0,
+  val captchaTimeoutSec: Int = 0,
+  val blockDuplicateMessages: Boolean = false,
+  val blockUnauthorizedBots: Boolean = false,
+  val trustedUserIds: String = "",
+  val blockSuspiciousText: Boolean = false,
   val createdAt: Long = System.currentTimeMillis(),
 )
 
@@ -337,5 +347,14 @@ data class GiveawayEntity(
   val participantsJson: String = "[]",
   val isActive: Boolean = true,
   val winnerLabel: String = "",
+  val createdAt: Long = System.currentTimeMillis(),
+)
+
+@Entity(tableName = "global_bans")
+data class GlobalBanEntity(
+  @PrimaryKey val userId: Long,
+  val displayName: String = "",
+  val reason: String = "Ban global",
+  val bannedBy: String = "",
   val createdAt: Long = System.currentTimeMillis(),
 )

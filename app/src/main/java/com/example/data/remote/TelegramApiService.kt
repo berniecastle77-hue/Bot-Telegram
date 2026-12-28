@@ -104,6 +104,7 @@ data class TgSendAnimationRequest(
 @JsonClass(generateAdapter = true)
 data class TgMediaStub(
   @Json(name = "file_id") val fileId: String = "",
+  @Json(name = "file_name") val fileName: String? = null,
 )
 
 @JsonClass(generateAdapter = true)
@@ -149,9 +150,14 @@ data class TgMessage(
   @Json(name = "sticker") val sticker: TgMediaStub? = null,
   @Json(name = "voice") val voice: TgMediaStub? = null,
   @Json(name = "audio") val audio: TgMediaStub? = null,
+  @Json(name = "document") val document: TgMediaStub? = null,
+  @Json(name = "video_note") val videoNote: TgMediaStub? = null,
 ) {
   val hasMedia: Boolean
     get() = !photo.isNullOrEmpty() || video != null || animation != null
+
+  val hasAnyAttachment: Boolean
+    get() = hasMedia || sticker != null || voice != null || audio != null || document != null || videoNote != null
 
   val isForwarded: Boolean
     get() = forwardOrigin != null || forwardDate != null
@@ -169,6 +175,7 @@ data class TgCallbackQuery(
 data class TgUpdate(
   @Json(name = "update_id") val updateId: Long = 0L,
   @Json(name = "message") val message: TgMessage? = null,
+  @Json(name = "edited_message") val editedMessage: TgMessage? = null,
   @Json(name = "callback_query") val callbackQuery: TgCallbackQuery? = null,
 )
 
@@ -250,6 +257,57 @@ data class TgSendPollRequest(
   @Json(name = "options") val options: List<String>,
   @Json(name = "is_anonymous") val isAnonymous: Boolean = true,
   @Json(name = "allows_multiple_answers") val allowsMultipleAnswers: Boolean = false,
+)
+
+@JsonClass(generateAdapter = true)
+data class TgSendStickerRequest(
+  @Json(name = "chat_id") val chatId: Long,
+  @Json(name = "sticker") val sticker: String,
+  @Json(name = "reply_to_message_id") val replyToMessageId: Long? = null,
+)
+
+@JsonClass(generateAdapter = true)
+data class TgSendDocumentRequest(
+  @Json(name = "chat_id") val chatId: Long,
+  @Json(name = "document") val document: String,
+  @Json(name = "caption") val caption: String? = null,
+  @Json(name = "parse_mode") val parseMode: String? = null,
+  @Json(name = "reply_to_message_id") val replyToMessageId: Long? = null,
+)
+
+@JsonClass(generateAdapter = true)
+data class TgSendVoiceRequest(
+  @Json(name = "chat_id") val chatId: Long,
+  @Json(name = "voice") val voice: String,
+  @Json(name = "caption") val caption: String? = null,
+  @Json(name = "parse_mode") val parseMode: String? = null,
+  @Json(name = "reply_to_message_id") val replyToMessageId: Long? = null,
+)
+
+@JsonClass(generateAdapter = true)
+data class TgSendAudioRequest(
+  @Json(name = "chat_id") val chatId: Long,
+  @Json(name = "audio") val audio: String,
+  @Json(name = "caption") val caption: String? = null,
+  @Json(name = "parse_mode") val parseMode: String? = null,
+  @Json(name = "reply_to_message_id") val replyToMessageId: Long? = null,
+)
+
+@JsonClass(generateAdapter = true)
+data class TgSendVideoNoteRequest(
+  @Json(name = "chat_id") val chatId: Long,
+  @Json(name = "video_note") val videoNote: String,
+  @Json(name = "reply_to_message_id") val replyToMessageId: Long? = null,
+)
+
+@JsonClass(generateAdapter = true)
+data class TgCopyMessageRequest(
+  @Json(name = "chat_id") val chatId: Long,
+  @Json(name = "from_chat_id") val fromChatId: Long,
+  @Json(name = "message_id") val messageId: Long,
+  @Json(name = "caption") val caption: String? = null,
+  @Json(name = "parse_mode") val parseMode: String? = null,
+  @Json(name = "reply_to_message_id") val replyToMessageId: Long? = null,
 )
 
 interface TelegramApiService {
@@ -412,5 +470,41 @@ interface TelegramApiService {
   suspend fun sendPoll(
     @Path(value = "token", encoded = true) token: String,
     @Body request: TgSendPollRequest,
+  ): TgResponse<TgMessage>
+
+  @POST("/bot{token}/sendSticker")
+  suspend fun sendSticker(
+    @Path(value = "token", encoded = true) token: String,
+    @Body request: TgSendStickerRequest,
+  ): TgResponse<TgMessage>
+
+  @POST("/bot{token}/sendDocument")
+  suspend fun sendDocument(
+    @Path(value = "token", encoded = true) token: String,
+    @Body request: TgSendDocumentRequest,
+  ): TgResponse<TgMessage>
+
+  @POST("/bot{token}/sendVoice")
+  suspend fun sendVoice(
+    @Path(value = "token", encoded = true) token: String,
+    @Body request: TgSendVoiceRequest,
+  ): TgResponse<TgMessage>
+
+  @POST("/bot{token}/sendAudio")
+  suspend fun sendAudio(
+    @Path(value = "token", encoded = true) token: String,
+    @Body request: TgSendAudioRequest,
+  ): TgResponse<TgMessage>
+
+  @POST("/bot{token}/sendVideoNote")
+  suspend fun sendVideoNote(
+    @Path(value = "token", encoded = true) token: String,
+    @Body request: TgSendVideoNoteRequest,
+  ): TgResponse<TgMessage>
+
+  @POST("/bot{token}/copyMessage")
+  suspend fun copyMessage(
+    @Path(value = "token", encoded = true) token: String,
+    @Body request: TgCopyMessageRequest,
   ): TgResponse<TgMessage>
 }

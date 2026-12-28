@@ -196,4 +196,20 @@ interface BotDao {
 
   @Delete
   suspend fun deleteGiveaway(giveaway: GiveawayEntity)
+
+  // Global bans (GBan shared across all bots/groups)
+  @Query("SELECT * FROM global_bans ORDER BY createdAt DESC")
+  fun observeAllGlobalBans(): Flow<List<GlobalBanEntity>>
+
+  @Query("SELECT userId FROM global_bans")
+  suspend fun getAllGlobalBanIds(): List<Long>
+
+  @Query("SELECT * FROM global_bans WHERE userId = :userId LIMIT 1")
+  suspend fun getGlobalBan(userId: Long): GlobalBanEntity?
+
+  @Insert(onConflict = OnConflictStrategy.REPLACE)
+  suspend fun upsertGlobalBan(ban: GlobalBanEntity)
+
+  @Query("DELETE FROM global_bans WHERE userId = :userId")
+  suspend fun deleteGlobalBanById(userId: Long): Int
 }

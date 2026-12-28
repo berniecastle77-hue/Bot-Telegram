@@ -34,6 +34,16 @@ data class ImportedSecurityConfig(
   val autoStartOnBoot: Boolean,
   val logChannelId: String = "",
   val raidModeEnabled: Boolean = false,
+  val adminOnlyMode: Boolean = false,
+  val progressivePunishment: Boolean = false,
+  val blockExcessiveCaps: Boolean = false,
+  val maxMessageLength: Int = 0,
+  val maxMentions: Int = 0,
+  val captchaTimeoutSec: Int = 0,
+  val blockDuplicateMessages: Boolean = false,
+  val blockUnauthorizedBots: Boolean = false,
+  val trustedUserIds: String = "",
+  val blockSuspiciousText: Boolean = false,
 )
 
 data class ImportedBotConfig(
@@ -85,6 +95,16 @@ object BotJsonExporter {
         put("autoStartOnBoot", bot.autoStartOnBoot)
         put("logChannelId", bot.logChannelId)
         put("raidModeEnabled", bot.raidModeEnabled)
+        put("adminOnlyMode", bot.adminOnlyMode)
+        put("progressivePunishment", bot.progressivePunishment)
+        put("blockExcessiveCaps", bot.blockExcessiveCaps)
+        put("maxMessageLength", bot.maxMessageLength)
+        put("maxMentions", bot.maxMentions)
+        put("captchaTimeoutSec", bot.captchaTimeoutSec)
+        put("blockDuplicateMessages", bot.blockDuplicateMessages)
+        put("blockUnauthorizedBots", bot.blockUnauthorizedBots)
+        put("trustedUserIds", bot.trustedUserIds)
+        put("blockSuspiciousText", bot.blockSuspiciousText)
       }
     root.put("security", securityObj)
 
@@ -156,6 +176,16 @@ object BotJsonExporter {
           autoStartOnBoot = sec.optBoolean("autoStartOnBoot", false),
           logChannelId = sec.optString("logChannelId").trim(),
           raidModeEnabled = sec.optBoolean("raidModeEnabled", false),
+          adminOnlyMode = sec.optBoolean("adminOnlyMode", false),
+          progressivePunishment = sec.optBoolean("progressivePunishment", false),
+          blockExcessiveCaps = sec.optBoolean("blockExcessiveCaps", false),
+          maxMessageLength = sec.optInt("maxMessageLength", 0).coerceIn(0, 4000),
+          maxMentions = sec.optInt("maxMentions", 0).coerceIn(0, 50),
+          captchaTimeoutSec = sec.optInt("captchaTimeoutSec", 0).coerceIn(0, 600),
+          blockDuplicateMessages = sec.optBoolean("blockDuplicateMessages", false),
+          blockUnauthorizedBots = sec.optBoolean("blockUnauthorizedBots", false),
+          trustedUserIds = sec.optString("trustedUserIds").trim(),
+          blockSuspiciousText = sec.optBoolean("blockSuspiciousText", false),
         )
       }
 

@@ -69,6 +69,55 @@ object ModLogFormatter {
     return null
   }
 
+  enum class EvidenceKind(val label: String, val supportsCaption: Boolean) {
+    PHOTO("Foto", true),
+    VIDEO("Video", true),
+    ANIMATION("GIF/Animación", true),
+    STICKER("Sticker", false),
+    DOCUMENT("Archivo", true),
+    VOICE("Nota de voz", true),
+    AUDIO("Audio", true),
+    VIDEO_NOTE("Videomensaje", false),
+  }
+
+  data class LogEvidence(
+    val messageId: Long,
+    val kind: EvidenceKind,
+    val fileId: String,
+    val fileName: String? = null,
+    val captionSnippet: String? = null,
+    val recordedAt: Long = System.currentTimeMillis(),
+  )
+
+  fun extractEvidence(message: TgMessage): LogEvidence? {
+    val snippet = extractSnippet(message, maxLength = 220)
+    message.photo?.lastOrNull()?.fileId?.takeIf { it.isNotBlank() }?.let { fid ->
+      return LogEvidence(message.messageId, EvidenceKind.PHOTO, fid, captionSnippet = snippet)
+    }
+    message.video?.fileId?.takeIf { it.isNotBlank() }?.let { fid ->
+      return LogEvidence(message.messageId, EvidenceKind.VIDEO, fid, fileName = message.video.fileName, captionSnippet = snippet)
+    }
+    message.animation?.fileId?.takeIf { it.isNotBlank() }?.let { fid ->
+      return LogEvidence(message.messageId, EvidenceKind.ANIMATION, fid, fileName = message.animation.fileName, captionSnippet = snippet)
+    }
+    message.sticker?.fileId?.takeIf { it.isNotBlank() }?.let { fid ->
+      return LogEvidence(message.messageId, EvidenceKind.STICKER, fid)
+    }
+    message.document?.fileId?.takeIf { it.isNotBlank() }?.let { fid ->
+      return LogEvidence(message.messageId, EvidenceKind.DOCUMENT, fid, fileName = message.document.fileName, captionSnippet = snippet)
+    }
+    message.voice?.fileId?.takeIf { it.isNotBlank() }?.let { fid ->
+      return LogEvidence(message.messageId, EvidenceKind.VOICE, fid, captionSnippet = snippet)
+    }
+    message.audio?.fileId?.takeIf { it.isNotBlank() }?.let { fid ->
+      return LogEvidence(message.messageId, EvidenceKind.AUDIO, fid, fileName = message.audio.fileName, captionSnippet = snippet)
+    }
+    message.videoNote?.fileId?.takeIf { it.isNotBlank() }?.let { fid ->
+      return LogEvidence(message.messageId, EvidenceKind.VIDEO_NOTE, fid)
+    }
+    return null
+  }
+
   fun describeMedia(message: TgMessage): String? {
     val tags = mutableListOf<String>()
     if (message.isForwarded) tags.add("Reenviado")
@@ -76,8 +125,16 @@ object ModLogFormatter {
     if (message.video != null) tags.add("Video")
     if (message.animation != null) tags.add("GIF/Animación")
     if (message.sticker != null) tags.add("Sticker")
+    if (message.document != null) {
+      val fname = message.document.fileName?.takeIf { it.isNotBlank() }
+      tags.add(if (fname != null) "Archivo ($fname)" else "Archivo")
+    }
     if (message.voice != null) tags.add("Nota de voz")
-    if (message.audio != null) tags.add("Audio")
+    if (message.audio != null) {
+      val fname = message.audio.fileName?.takeIf { it.isNotBlank() }
+      tags.add(if (fname != null) "Audio ($fname)" else "Audio")
+    }
+    if (message.videoNote != null) tags.add("Videomensaje")
     return tags.takeIf { it.isNotEmpty() }?.joinToString(", ")
   }
 
@@ -109,6 +166,7 @@ object ModLogFormatter {
     messageId: Long? = null,
     messageLink: String? = null,
     messageSnippet: String? = null,
+    recentTexts: List<String> = emptyList(),
     extras: List<Pair<String, String>> = emptyList(),
     botUsername: String? = null,
     hashtags: List<String> = emptyList(),
@@ -162,6 +220,14 @@ object ModLogFormatter {
           messageSnippet
         }
       lines.add("<b>Contenido:</b>\n<blockquote>${escapeHtml(clipped)}</blockquote>")
+    }
+    if (recentTexts.isNotEmpty()) {
+      val history =
+        recentTexts.takeLast(5).joinToString("\n") { raw ->
+          val clipped = if (raw.length > 140) raw.take(139).trimEnd() + "…" else raw
+          "• ${escapeHtml(clipped)}"
+        }
+      lines.add("<b>Últimos mensajes (${recentTexts.size.coerceAtMost(5)}):</b>\n<blockquote>$history</blockquote>")
     }
     val cleanBot = botUsername?.trim()?.removePrefix("@")?.takeIf { it.isNotBlank() }
     if (cleanBot != null) {

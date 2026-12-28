@@ -9,6 +9,7 @@ import com.example.data.local.BotEntity
 import com.example.data.local.BotLogEntity
 import com.example.data.local.BotNoteEntity
 import com.example.data.local.GiveawayEntity
+import com.example.data.local.GlobalBanEntity
 import com.example.data.local.InlineButton
 import com.example.data.local.GroupAdminPack
 import com.example.data.local.MediaType
@@ -62,6 +63,7 @@ data class MainUiState(
   val allScheduledMessages: List<ScheduledMessageEntity> = emptyList(),
   val allNotes: List<BotNoteEntity> = emptyList(),
   val allGiveaways: List<GiveawayEntity> = emptyList(),
+  val allGlobalBans: List<GlobalBanEntity> = emptyList(),
   val activeBotIds: Set<Long> = emptySet(),
   val isSyncingCommands: Boolean = false,
   val isVerifyingToken: Boolean = false,
@@ -124,8 +126,9 @@ class BotViewModel(
       repository.allScheduledMessagesFlow,
       repository.allNotesFlow,
       repository.allGiveawaysFlow,
-    ) { warns, scheduled, notes, giveaways ->
-      ExtraUiData(warns, scheduled, notes, giveaways)
+      repository.allGlobalBansFlow,
+    ) { warns, scheduled, notes, giveaways, globalBans ->
+      ExtraUiData(warns, scheduled, notes, giveaways, globalBans)
     }
 
   val uiState: StateFlow<MainUiState> =
@@ -168,6 +171,7 @@ class BotViewModel(
           allScheduledMessages = extra.scheduled,
           allNotes = extra.notes,
           allGiveaways = extra.giveaways,
+          allGlobalBans = extra.globalBans,
           activeBotIds = activeIds,
           isSyncingCommands = local.isSyncingCommands,
           isVerifyingToken = local.isVerifyingToken,
@@ -187,6 +191,7 @@ class BotViewModel(
     val scheduled: List<ScheduledMessageEntity>,
     val notes: List<BotNoteEntity>,
     val giveaways: List<GiveawayEntity>,
+    val globalBans: List<GlobalBanEntity>,
   )
 
   fun toggleTheme() {
@@ -336,6 +341,29 @@ class BotViewModel(
       repository.updateBotModeration(updated)
       _messages.tryEmit("Configuración de seguridad guardada para «${updated.name}».")
       onSuccess()
+    }
+  }
+
+  fun testLogChannel(bot: BotEntity, rawChatId: String, onResult: (Result<String>) -> Unit) {
+    viewModelScope.launch {
+      val result = repository.testLogChannel(bot, rawChatId)
+      onResult(result)
+    }
+  }
+
+  fun addGlobalBan(userId: Long, displayName: String, reason: String) {
+    viewModelScope.launch {
+      repository.addGlobalBan(userId, displayName, reason, bannedBy = "App")
+      _messages.tryEmit("Usuario $userId añadido a la lista negra global (GBan).")
+    }
+  }
+
+  fun removeGlobalBan(userId: Long) {
+    viewModelScope.launch {
+      val removed = repository.removeGlobalBan(userId)
+      if (removed) {
+        _messages.tryEmit("Usuario $userId eliminado de la lista negra global.")
+      }
     }
   }
 
